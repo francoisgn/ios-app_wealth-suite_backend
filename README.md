@@ -48,6 +48,7 @@ user, one host, no third-party hosting of bank data.
 | `GET /api/accounts` | mTLS | accounts (balance, type, connector) |
 | `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000 |
 | `GET /api/investments` | mTLS | positions (ISIN, quantity, valuation, diff) |
+| `GET /api/balances/history?after=SEQ&limit=N` | mTLS | balance observations (one per change of balance, currency, type or disabled, never deleted), oldest first, `limit` 1 to 5000 (default 1000, else 400); returns `rows`, `next` (cursor), `more` and `latest` (highest seq: a cursor above it means a restored database, pull again from 0). The app computes days, totals and changes |
 | `POST /api/webview/{connect,reconnect,manage}` | mTLS | Powens webview URL with a single-use code (`reconnect` needs `?connection_id=`) |
 | `POST /api/sync` | mTLS | asks Powens to refresh every connection (data comes back by webhook) |
 | `GET /healthz` | container only | liveness |
