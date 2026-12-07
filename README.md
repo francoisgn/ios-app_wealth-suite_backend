@@ -34,7 +34,7 @@ user, one host, no third-party hosting of bank data.
 | Path | Role |
 |---|---|
 | `app/powens_webhook/` | `signature.py` (HMAC), `store.py` (SQLite + event handlers), `powens.py` (API client), `server.py` (routes), `__main__.py` (CLI) |
-| `Caddyfile`, `compose.yaml`, `Dockerfile` | the stack: TLS and mTLS at the edge, hardened containers (non-root, read-only, no capabilities) |
+| `Caddyfile`, `compose.yaml`, `Dockerfile` | the stack: TLS and mTLS at the edge, hardened containers (non-root, no capabilities, app filesystem read-only) |
 | `deploy/` | `deploy.sh` (tar over ssh, build, smoke test), `set-secrets.sh` (macOS keychain → `secrets.env`), `env.sh` + your `env.local.sh` |
 | `mtls/` | `make-ca.sh` (client CA, key in the keychain), `issue-client.sh` (2-year `.p12` per device) |
 
@@ -86,6 +86,14 @@ The server certificate is read from `certs/fullchain.pem` and `certs/privkey.pem
 it with your own ACME client (DNS-01 works behind a home router). Until then `deploy.sh` installs a 30-day
 self-signed placeholder. Caddy never runs ACME itself.
 
+### Migrating an existing install
+
+From an install made before the `wealth-suite` names (other compose project, stack directory or keychain service):
+stop and remove the old compose project first (it holds `PUBLIC_PORT`), move its `data/`, `certs/`, `caddy/` and
+`secrets.env` into the new `STACK_ROOT`, then `deploy/deploy.sh`. Either copy the keychain items to the
+`wealth-suite*` services, or set `KEYCHAIN_SERVICE` in `deploy/env.local.sh` to the old service (the `mtls/`
+scripts read it too).
+
 ## Development
 
 ```bash
@@ -99,7 +107,7 @@ Everything is tested offline (`tests/`): signature, idempotency, state updates, 
 
 - The signed string is `METHOD.endpoint.date.body`. The Powens docs do not say whether `endpoint` is the path or
   the full URL, nor whether a gzip body is signed compressed: all candidates are accepted, compared in constant
-  time. To be pinned on the first real delivery.
+  time. To be pinned on the first real delivery (#3).
 - The app port is never published. Caddy strips any incoming `X-Mtls-Subject` and sets it only for a verified
   client certificate; the app refuses `/api` without it.
 - Lost phone: delete the CA key from the keychain, `mtls/make-ca.sh`, reissue the other devices, redeploy.

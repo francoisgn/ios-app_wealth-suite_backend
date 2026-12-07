@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Copied from francoisgn/dotfiles lib/ui.sh: ok (green), warn (yellow), ko (red), info, spin.
+# Console helpers: ok (green), warn (yellow), ko (red), info, spin.
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   C_GREEN=$'\033[32m' C_YELLOW=$'\033[33m' C_RED=$'\033[31m'

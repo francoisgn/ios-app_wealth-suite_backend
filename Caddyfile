@@ -1,7 +1,7 @@
 # Public entry point: public 443 -> router port-forward -> host ${PUBLIC_PORT} -> this container (8443).
 # - /webhook/*  plain TLS, the app checks the Powens HMAC signature.
 # - /api/*      client certificate signed by mtls/client-ca.pem required (403 without one).
-# - anything else: 404. Certificates are files in /certs (Let's Encrypt from the NAS butler, client CA from
+# - anything else: 404. Certificates are files in /certs (your own ACME client writes the server cert, client CA from
 #   mtls/make-ca.sh, sent by deploy/deploy.sh); Caddy never runs ACME itself.
 {
 	admin off

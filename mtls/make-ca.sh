@@ -8,6 +8,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/lib/ui.sh
 . scripts/lib/ui.sh
+# same keychain service as deploy/ (only KEYCHAIN_SERVICE is read from it here)
+# shellcheck source=/dev/null
+[ ! -f deploy/env.local.sh ] || . deploy/env.local.sh
 CA_SERVICE=${KEYCHAIN_SERVICE:-wealth-suite}-mtls-ca
 
 if security find-generic-password -s "$CA_SERVICE" -a "$USER" >/dev/null 2>&1; then

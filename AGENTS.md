@@ -28,7 +28,7 @@ Powens pushes bank data by webhook, this service verifies and stores it, the iPh
 - **Public repository**: no hostname, IP, ssh alias, host path, router detail, CA, key or token in git, issues or
   PRs. Host values live in `deploy/env.local.sh` (git-ignored).
 - **Nothing guessed** about Powens: cite [docs.powens.com](https://docs.powens.com/) or a captured, redacted
-  delivery. Open questions are tracked in issues (signature `endpoint` form, gzip body).
+  delivery. Open question: the signature `endpoint` form and gzip body (#3).
 - **The operator runs** `deploy/`, `mtls/`, DNS, router and Powens console changes. An agent prepares and shows.
 - **API contract**: a change to `/api/*` is a change for the iPhone app: say so in the PR and open the matching
   issue in ios-app_wealth-suite.

@@ -32,7 +32,7 @@ repos:
         always_run: true
         stages: [manual]
 
-  # Added with the Belayline harness (docs/belayline-adoption.md). Each tool is installed by pre-commit itself.
+  # Added with the Belayline harness (.harness/docs/CI-BASELINE.md). Each tool is installed by pre-commit itself.
   - repo: https://github.com/AleksaC/hadolint-py
     rev: v2.15.1
     hooks:

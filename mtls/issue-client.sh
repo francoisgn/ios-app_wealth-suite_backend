@@ -8,6 +8,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/lib/ui.sh
 . scripts/lib/ui.sh
+# same keychain service as deploy/ (only KEYCHAIN_SERVICE is read from it here)
+# shellcheck source=/dev/null
+[ ! -f deploy/env.local.sh ] || . deploy/env.local.sh
 [ $# -eq 2 ] || { echo "usage: $0 <device-name> <output-dir>" >&2; exit 2; }
 device=$1 out=$2
 case $device in *[!A-Za-z0-9._-]*) ko "device name: letters, digits, . _ - only"; exit 2 ;; esac
@@ -16,6 +19,8 @@ CA_SERVICE=${KEYCHAIN_SERVICE:-wealth-suite}-mtls-ca P12_SERVICE=${KEYCHAIN_SERV
 tmp=$(mktemp -d)
 chmod 700 "$tmp"
 trap 'rm -rf "$tmp"' EXIT
+security find-generic-password -s "$CA_SERVICE" -a "$USER" >/dev/null 2>&1 \
+  || { ko "no CA key in the keychain ($CA_SERVICE/$USER): run mtls/make-ca.sh, or set KEYCHAIN_SERVICE"; exit 1; }
 security find-generic-password -s "$CA_SERVICE" -a "$USER" -w | base64 -d >"$tmp/ca.key"
 cat >"$tmp/ext.cnf" <<'CNF'
 [v3_client]

@@ -43,7 +43,10 @@ prepare() {
 spin "directories, server cert" prepare
 # the client CA is per installation (git-ignored): sent over ssh, like the tree. The redirection sits inside the
 # function: spin runs its command in the background, whose stdin is /dev/null otherwise.
-send_ca() { remote "cat > '$STACK_ROOT/certs/client-ca.pem' && chmod 644 '$STACK_ROOT/certs/client-ca.pem'" <mtls/client-ca.pem; }
+send_ca() {
+  remote "cd '$STACK_ROOT/certs' && cat > client-ca.pem.new && chmod 644 client-ca.pem.new && mv client-ca.pem.new client-ca.pem" \
+    <mtls/client-ca.pem
+}
 spin "client CA" send_ca
 
 # docker-compose 1.28 builds through a `docker` it cannot find under sudo's PATH: build with the CLI first

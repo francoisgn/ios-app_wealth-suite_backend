@@ -1,4 +1,4 @@
-# App image: Python stdlib + 3 pinned deps, runs as a non-root user. Same base digest as seedbox on the NAS
+# App image: Python stdlib + 3 pinned deps, runs as a non-root user. Base pinned by digest
 # (layers shared). Caddy (TLS + mTLS) is a separate container, see compose.yaml.
 FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
