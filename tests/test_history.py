@@ -2,11 +2,10 @@ import copy
 
 import pytest
 from starlette.testclient import TestClient
+from test_app import MTLS, SYNCED, post_synced, settings
 
 from powens_webhook.server import create_app
 from powens_webhook.store import Store
-
-from test_app import MTLS, SYNCED, post_synced, settings
 
 
 def synced(balance_11=1234.5, wid=42, **acc_over):
