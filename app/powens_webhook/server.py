@@ -108,6 +108,19 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             return JSONResponse({"error": "since must be YYYY-MM-DD"}, status_code=400)
         return JSONResponse({"transactions": store.transactions(since, account, limit)})
 
+    async def api_balance_history(request: Request) -> JSONResponse:
+        if denied := require_mtls(request):
+            return denied
+        q = request.query_params
+        try:
+            after = int(q.get("after", "0"))
+            limit = min(max(int(q.get("limit", "1000")), 1), 5000)
+        except ValueError:
+            return JSONResponse({"error": "after and limit must be integers"}, status_code=400)
+        if after < 0:
+            return JSONResponse({"error": "after must be 0 or more"}, status_code=400)
+        return JSONResponse(store.balance_history(after, limit))
+
     async def api_investments(request: Request) -> JSONResponse:
         return require_mtls(request) or JSONResponse({"investments": store.investments()})
 
@@ -145,6 +158,7 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             Route("/api/accounts", api_accounts),
             Route("/api/transactions", api_transactions),
             Route("/api/investments", api_investments),
+            Route("/api/balances/history", api_balance_history),
             Route("/api/webview/{flow}", api_webview, methods=["POST"]),
             Route("/api/sync", api_sync, methods=["POST"]),
             Route("/healthz", healthz),

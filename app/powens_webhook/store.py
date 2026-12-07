@@ -60,6 +60,18 @@ CREATE TABLE IF NOT EXISTS investments (
     diff REAL,
     raw TEXT NOT NULL
 );
+-- append-only: one row each time an account's balance, currency, type or disabled flag changes;
+-- the app computes days, totals and changes from it (local-first, app repo docs/DECISIONS.md)
+CREATE TABLE IF NOT EXISTS balance_history (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id_account INTEGER NOT NULL,
+    observed_at TEXT NOT NULL,
+    balance REAL,
+    currency TEXT,
+    type TEXT,
+    disabled INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS balance_history_account ON balance_history (id_account, seq);
 """
 
 
@@ -80,6 +92,11 @@ class Store:
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as db:
             db.executescript(SCHEMA)
+            # accounts stored by a version without history: their current state is the first observation
+            for (acc_id,) in db.execute(
+                "SELECT id FROM accounts WHERE id NOT IN (SELECT id_account FROM balance_history) ORDER BY id"
+            ).fetchall():
+                _record_balance(db, acc_id)
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -151,6 +168,17 @@ class Store:
             rows = db.execute("SELECT id, connector, state, error, last_update FROM connections").fetchall()
         return [dict(r) for r in rows]
 
+    def balance_history(self, after: int, limit: int) -> dict[str, Any]:
+        """Observations with seq > after, oldest first; `next` is the cursor to pass back."""
+        with self._conn() as db:
+            got = db.execute(
+                "SELECT seq, id_account, observed_at, balance, currency, type, disabled FROM balance_history"
+                " WHERE seq > ? ORDER BY seq LIMIT ?",
+                (after, limit + 1),
+            ).fetchall()
+        rows = [dict(r) | {"disabled": bool(r["disabled"])} for r in got[:limit]]
+        return {"rows": rows, "next": rows[-1]["seq"] if rows else after, "more": len(got) > limit}
+
     def summary(self) -> dict[str, Any]:
         with self._conn() as db:
             totals = db.execute(
@@ -163,6 +191,25 @@ class Store:
             "accounts": sum(r["accounts"] for r in totals),
             "last_webhook_at": last,
         }
+
+
+def _record_balance(db: sqlite3.Connection, acc_id: int, *, disabled: bool | None = None) -> None:
+    """Append an observation of the account if it differs from the last one."""
+    acc = db.execute("SELECT balance, currency, type, disabled FROM accounts WHERE id = ?", (acc_id,)).fetchone()
+    if acc is None:
+        return
+    obs = (acc["balance"], acc["currency"], acc["type"], int(acc["disabled"] if disabled is None else disabled))
+    last = db.execute(
+        "SELECT balance, currency, type, disabled FROM balance_history WHERE id_account = ? ORDER BY seq DESC LIMIT 1",
+        (acc_id,),
+    ).fetchone()
+    if last is not None and tuple(last) == obs:
+        return
+    db.execute(
+        "INSERT INTO balance_history (id_account, observed_at, balance, currency, type, disabled)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (acc_id, _now(), *obs),
+    )
 
 
 # --- event handlers (payload shapes: docs.powens.com, API reference "Connections" / "Bank accounts")
@@ -204,6 +251,7 @@ def _upsert_account(db: sqlite3.Connection, acc: dict[str, Any]) -> None:
             json.dumps(flat),
         ),
     )
+    _record_balance(db, acc["id"])
     for tr in acc.get("transactions") or []:
         db.execute(
             "INSERT OR REPLACE INTO transactions (id, id_account, date, value, wording, raw) VALUES (?, ?, ?, ?, ?, ?)",
@@ -243,6 +291,7 @@ def _delete_connection(db: sqlite3.Connection, conn_id: int) -> None:
     for acc_id in accounts:
         db.execute("DELETE FROM transactions WHERE id_account = ?", (acc_id,))
         db.execute("DELETE FROM investments WHERE id_account = ?", (acc_id,))
+        _record_balance(db, acc_id, disabled=True)
     db.execute("DELETE FROM accounts WHERE id_connection = ?", (conn_id,))
     db.execute("DELETE FROM connections WHERE id = ?", (conn_id,))
 
@@ -275,6 +324,7 @@ def _on_account_disabled(db: sqlite3.Connection, payload: dict[str, Any]) -> Non
         db.execute("DELETE FROM transactions WHERE id_account = ?", (payload["id"],))
         db.execute("DELETE FROM investments WHERE id_account = ?", (payload["id"],))
         db.execute("UPDATE accounts SET disabled = 1 WHERE id = ?", (payload["id"],))
+        _record_balance(db, payload["id"])
 
 
 _HANDLERS = {
