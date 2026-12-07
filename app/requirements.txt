@@ -1,0 +1,4 @@
+# Runtime dependencies, pinned (Dependabot bumps them by PR).
+starlette==1.10.0
+uvicorn==0.55.0
+httpx==0.29.0

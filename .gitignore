@@ -1,0 +1,13 @@
+**/.claude/settings.local.json
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.p12
+*.key
+*-key.pem
+privkey.pem
+secrets.env
+deploy/env.local.sh
+mtls/client-ca.pem

@@ -1,0 +1,51 @@
+# Public entry point: public 443 -> router port-forward -> host ${PUBLIC_PORT} -> this container (8443).
+# - /webhook/*  plain TLS, the app checks the Powens HMAC signature.
+# - /api/*      client certificate signed by mtls/client-ca.pem required (403 without one).
+# - anything else: 404. Certificates are files in /certs (Let's Encrypt from the NAS butler, client CA from
+#   mtls/make-ca.sh, sent by deploy/deploy.sh); Caddy never runs ACME itself.
+{
+	admin off
+	auto_https off
+	log {
+		format console
+	}
+}
+
+{$PUBLIC_HOST}:8443 {
+	tls /certs/fullchain.pem /certs/privkey.pem {
+		protocols tls1.2 tls1.3
+		client_auth {
+			mode verify_if_given
+			trust_pool file /certs/client-ca.pem
+		}
+	}
+
+	# only Caddy may set it
+	request_header -X-Mtls-Subject
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+
+	handle /webhook/* {
+		request_body {
+			max_size 64MB
+		}
+		reverse_proxy app:8000
+	}
+
+	handle /api/* {
+		# without a cert the fingerprint is sha256("") (e3b0c442…), not empty: test the subject (our certs all
+		# carry a CN; Caddy only fills it for a cert that verified against client-ca.pem)
+		@nocert not vars_regexp {http.request.tls.client.subject} ^.+$
+		respond @nocert "client certificate required (caddy)" 403
+		reverse_proxy app:8000 {
+			header_up X-Mtls-Subject {http.request.tls.client.subject}
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

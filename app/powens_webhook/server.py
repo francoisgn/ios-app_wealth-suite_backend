@@ -1,0 +1,152 @@
+"""HTTP app, behind Caddy (see Caddyfile).
+
+- POST /webhook/{EVENT}: public, Powens HMAC signature required.
+- /api/*: Caddy only forwards it with a verified client certificate (mTLS) and sets X-Mtls-Subject;
+  the app checks that header too (defense in depth: the app port is never published).
+- GET /healthz: container healthcheck, not routed by Caddy.
+"""
+
+from __future__ import annotations
+
+import gzip
+import io
+import json
+import logging
+import re
+from datetime import UTC, datetime
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.routing import Route
+
+from . import signature
+from .config import Settings
+from .powens import PowensClient, PowensError
+from .store import Store
+
+log = logging.getLogger("powens_webhook")
+EVENT_RE = re.compile(r"^[A-Z_]{1,64}$")
+MAX_BODY = 64 * 1024 * 1024
+MAX_GUNZIP = 256 * 1024 * 1024
+
+
+def create_app(settings: Settings | None = None, client: PowensClient | None = None) -> Starlette:
+    s = settings or Settings.from_env()
+    store = Store(s.db_path)
+    powens = client or PowensClient(s)
+
+    async def webhook(request: Request) -> PlainTextResponse:
+        event = request.path_params["event"]
+        if not EVENT_RE.match(event):
+            return PlainTextResponse("unknown event\n", status_code=404)
+        if not s.webhook_secret:
+            # fail closed; Powens retries later
+            log.error("webhook %s refused: POWENS_WEBHOOK_SECRET is not set", event)
+            return PlainTextResponse("not configured\n", status_code=503)
+        raw = await request.body()
+        if len(raw) > MAX_BODY:
+            return PlainTextResponse("too large\n", status_code=413)
+        body = raw
+        if request.headers.get("content-encoding", "").lower() == "gzip":
+            try:
+                with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
+                    body = gz.read(MAX_GUNZIP + 1)
+            except OSError:
+                return PlainTextResponse("bad gzip\n", status_code=400)
+            if len(body) > MAX_GUNZIP:
+                return PlainTextResponse("too large\n", status_code=413)
+        path = request.url.path
+        endpoints = [path]
+        if s.public_base_url:
+            endpoints.append(s.public_base_url + path)
+        ok = signature.verify(
+            secret=s.webhook_secret,
+            method=request.method,
+            endpoints=endpoints,
+            date=request.headers.get("bi-signature-date"),
+            bodies=[raw] if body is raw else [raw, body],
+            signature=request.headers.get("bi-signature"),
+            now=datetime.now(UTC),
+            max_skew_seconds=s.max_skew_seconds,
+        )
+        if not ok:
+            log.warning("webhook %s refused: bad or missing signature", event)
+            return PlainTextResponse("bad signature\n", status_code=401)
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return PlainTextResponse("bad json\n", status_code=400)
+        if not isinstance(payload, dict):
+            return PlainTextResponse("bad json\n", status_code=400)
+        new = store.ingest(event, payload, s.event_retention_days)
+        log.info("webhook %s id=%s %s", event, payload.get("id_webhook_data"), "stored" if new else "duplicate")
+        return PlainTextResponse("ok\n")
+
+    def require_mtls(request: Request) -> JSONResponse | None:
+        if not request.headers.get("x-mtls-subject"):
+            return JSONResponse({"error": "client certificate required"}, status_code=403)
+        return None
+
+    async def api_summary(request: Request) -> JSONResponse:
+        return require_mtls(request) or JSONResponse(store.summary() | {"connections": store.connections()})
+
+    async def api_accounts(request: Request) -> JSONResponse:
+        return require_mtls(request) or JSONResponse({"accounts": store.accounts()})
+
+    async def api_transactions(request: Request) -> JSONResponse:
+        if denied := require_mtls(request):
+            return denied
+        q = request.query_params
+        try:
+            limit = min(max(int(q.get("limit", "200")), 1), 1000)
+            account = int(q["account"]) if "account" in q else None
+        except ValueError:
+            return JSONResponse({"error": "limit and account must be integers"}, status_code=400)
+        since = q.get("since")
+        if since and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", since):
+            return JSONResponse({"error": "since must be YYYY-MM-DD"}, status_code=400)
+        return JSONResponse({"transactions": store.transactions(since, account, limit)})
+
+    async def api_investments(request: Request) -> JSONResponse:
+        return require_mtls(request) or JSONResponse({"investments": store.investments()})
+
+    async def api_webview(request: Request) -> JSONResponse:
+        if denied := require_mtls(request):
+            return denied
+        flow = request.path_params["flow"]
+        if flow not in ("connect", "reconnect", "manage"):
+            return JSONResponse({"error": "flow must be connect, reconnect or manage"}, status_code=404)
+        try:
+            conn = int(request.query_params["connection_id"]) if flow == "reconnect" else None
+            return JSONResponse({"url": powens.webview_url(flow, conn)})
+        except (KeyError, ValueError):
+            return JSONResponse({"error": "reconnect needs an integer connection_id"}, status_code=400)
+        except PowensError as e:
+            log.error("webview: %s", e)
+            return JSONResponse({"error": "Powens call failed"}, status_code=502)
+
+    async def api_sync(request: Request) -> JSONResponse:
+        if denied := require_mtls(request):
+            return denied
+        try:
+            return JSONResponse({"syncing": powens.sync_all()}, status_code=202)
+        except PowensError as e:
+            log.error("sync: %s", e)
+            return JSONResponse({"error": "Powens call failed"}, status_code=502)
+
+    async def healthz(request: Request) -> PlainTextResponse:
+        return PlainTextResponse("ok\n")
+
+    return Starlette(
+        routes=[
+            Route("/webhook/{event}", webhook, methods=["POST"]),
+            Route("/api/summary", api_summary),
+            Route("/api/accounts", api_accounts),
+            Route("/api/transactions", api_transactions),
+            Route("/api/investments", api_investments),
+            Route("/api/webview/{flow}", api_webview, methods=["POST"]),
+            Route("/api/sync", api_sync, methods=["POST"]),
+            Route("/healthz", healthz),
+        ]
+    )

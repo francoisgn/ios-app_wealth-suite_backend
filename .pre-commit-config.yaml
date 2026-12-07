@@ -1,0 +1,73 @@
+# Hooks run on every commit and replayed by CI. Pinned versions = same results on every machine, no linter
+# installed by hand. Bump: pre-commit autoupdate (weekly workflow).
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+      - id: check-executables-have-shebangs
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-shebang-scripts-are-executable
+      - id: check-yaml
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1-1
+    hooks:
+      - id: shellcheck
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks             # blocks a secret at commit time (CI scans the full history)
+      # Same pinned binary over the whole history of every ref. Manual stage: the CI job "secrets" runs it, or
+      # by hand: pre-commit run gitleaks-history --hook-stage manual
+      - id: gitleaks
+        alias: gitleaks-history
+        name: Detect hardcoded secrets (full history)
+        entry: gitleaks git --redact --verbose --log-opts=--all
+        always_run: true
+        stages: [manual]
+
+  # Added with the Belayline harness (docs/belayline-adoption.md). Each tool is installed by pre-commit itself.
+  - repo: https://github.com/AleksaC/hadolint-py
+    rev: v2.15.1
+    hooks:
+      - id: hadolint             # Dockerfiles (pip wheel of the official binary, no Docker needed)
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint           # GitHub Actions workflows (built by pre-commit's own Go toolchain)
+
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.32.0
+    hooks:
+      - id: zizmor               # workflow security: injection, unpinned actions, token scope
+        args: [--offline]
+
+  - repo: https://github.com/DavidAnson/markdownlint-cli2
+    rev: v0.24.1
+    hooks:
+      - id: markdownlint-cli2    # rules and globs in .markdownlint-cli2.jsonc (rendering breakage only)
+        # Pinned Node LTS: nodeenv's "latest" picks a v27 alpha whose version string it cannot parse
+        language_version: 26.13.1
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: pytest
+        name: pytest (app)
+        entry: python -m pytest -q
+        language: python
+        additional_dependencies: [starlette==1.10.0, uvicorn==0.55.0, httpx==0.29.0, pytest==9.2.0]
+        files: ^(app/|tests/|pyproject\.toml)
+        pass_filenames: false
