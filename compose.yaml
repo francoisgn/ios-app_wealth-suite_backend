@@ -1,0 +1,45 @@
+# Deployed by deploy/deploy.sh to ${STACK_ROOT} on the NAS (docker-compose 1.28: keep the version key).
+# Host layout: src/ (this repo, replaced on each deploy), data/ (SQLite + Powens user token), certs/,
+# secrets.env (mode 600, written by deploy/set-secrets.sh from the Mac keychain). Both containers run with the
+# ssh user's uid/gid (APP_UID/APP_GID in src/.env): it owns every host file, sudo on DSM is docker-only.
+version: "3.8"
+
+services:
+  app:
+    build: .
+    image: wealth-suite:local
+    container_name: wealth-suite
+    restart: unless-stopped
+    user: "${APP_UID}:${APP_GID}"
+    env_file: ${STACK_ROOT}/secrets.env
+    environment:
+      DATA_DIR: /data
+      PUBLIC_BASE_URL: https://${PUBLIC_HOST}
+    volumes:
+      - ${STACK_ROOT}/data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [internal]
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    container_name: wealth-suite-caddy
+    restart: unless-stopped
+    user: "${APP_UID}:${APP_GID}"
+    depends_on: [app]
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST}
+    ports:
+      - "${PUBLIC_PORT}:8443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${STACK_ROOT}/certs:/certs:ro
+      - ${STACK_ROOT}/caddy:/data
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [internal]
+
+networks:
+  internal: {}

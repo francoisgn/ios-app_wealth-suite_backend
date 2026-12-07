@@ -1,0 +1,95 @@
+"""Minimal Powens API client: one permanent user, webview links, manual sync.
+
+Endpoints: docs.powens.com, API reference "Authentication", "Webview", "Connections".
+The user token is a secret: it lives in DATA_DIR/powens-user.json (mode 600) and is never logged.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+
+from .config import Settings
+
+
+class PowensError(RuntimeError):
+    pass
+
+
+class PowensClient:
+    def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None) -> None:
+        self.s = settings
+        self.http = httpx.Client(base_url=settings.api_base, timeout=30, transport=transport)
+
+    # --- user token
+
+    def user(self) -> dict[str, Any] | None:
+        try:
+            return json.loads(self.s.user_file.read_text())
+        except FileNotFoundError:
+            return None
+
+    def _token(self) -> str:
+        user = self.user()
+        if not user:
+            raise PowensError("no Powens user yet: run `python -m powens_webhook init-user`")
+        return user["auth_token"]
+
+    def init_user(self) -> dict[str, Any]:
+        """Create the permanent Powens user (once). Refuses if one already exists."""
+        if self.user():
+            raise PowensError(f"a Powens user already exists in {self.s.user_file}")
+        if not (self.s.client_id and self.s.client_secret):
+            raise PowensError("POWENS_CLIENT_ID / POWENS_CLIENT_SECRET are not set")
+        r = self.http.post("/auth/init", json={"client_id": self.s.client_id, "client_secret": self.s.client_secret})
+        self._check(r)
+        data = r.json()
+        if data.get("type") != "permanent":
+            raise PowensError(f"expected a permanent token, got {data.get('type')!r}")
+        user = {"id_user": data["id_user"], "auth_token": data["auth_token"]}
+        fd = os.open(self.s.user_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(user, f)
+        return {"id_user": user["id_user"]}
+
+    # --- webview
+
+    def _temporary_code(self) -> str:
+        r = self.http.get(
+            "/auth/token/code", params={"type": "singleAccess"}, headers={"Authorization": f"Bearer {self._token()}"}
+        )
+        self._check(r)
+        return r.json()["code"]
+
+    def webview_url(self, flow: str, connection_id: int | None = None) -> str:
+        params: dict[str, Any] = {
+            "domain": f"{self.s.powens_domain}.biapi.pro",
+            "client_id": self.s.client_id,
+            "redirect_uri": self.s.redirect_uri,
+            "code": self._temporary_code(),
+        }
+        if connection_id is not None:
+            params["connection_id"] = connection_id
+        return f"https://webview.powens.com/{self.s.webview_lang}/{flow}?{urlencode(params)}"
+
+    # --- sync
+
+    def sync_all(self) -> list[int]:
+        """Ask Powens to refresh every connection; data comes back through CONNECTION_SYNCED."""
+        auth = {"Authorization": f"Bearer {self._token()}"}
+        r = self.http.get("/users/me/connections", headers=auth)
+        self._check(r)
+        ids = [c["id"] for c in r.json().get("connections", [])]
+        for cid in ids:
+            self._check(self.http.put(f"/users/me/connections/{cid}", headers=auth))
+        return ids
+
+    @staticmethod
+    def _check(r: httpx.Response) -> None:
+        if r.is_error:
+            # body only: it carries Powens' error code, never our token
+            raise PowensError(f"Powens {r.request.method} {r.request.url.path}: {r.status_code} {r.text[:300]}")

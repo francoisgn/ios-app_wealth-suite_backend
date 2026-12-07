@@ -1,0 +1,444 @@
+[
+ {
+  "type": "cameraUpdate",
+  "width": 1440,
+  "height": 840,
+  "x": 0,
+  "y": 0
+ },
+ {
+  "type": "text",
+  "id": "t",
+  "x": 40,
+  "y": 20,
+  "text": "Personal wealth suite: architecture",
+  "fontSize": 30,
+  "strokeColor": "#1e1e1e"
+ },
+ {
+  "type": "text",
+  "id": "st",
+  "x": 40,
+  "y": 62,
+  "text": "single user \u00b7 bank data stays at home \u00b7 red = this repository",
+  "fontSize": 18,
+  "strokeColor": "#757575"
+ },
+ {
+  "type": "ellipse",
+  "id": "powens",
+  "x": 30,
+  "y": 130,
+  "width": 300,
+  "height": 130,
+  "backgroundColor": "#d0bfff",
+  "fillStyle": "solid",
+  "strokeColor": "#7048e8",
+  "label": {
+   "text": "Powens\nbank aggregation API\n(cloud)",
+   "fontSize": 18
+  }
+ },
+ {
+  "type": "rectangle",
+  "id": "ios",
+  "x": 40,
+  "y": 470,
+  "width": 280,
+  "height": 150,
+  "roundness": {
+   "type": 3
+  },
+  "backgroundColor": "#a5d8ff",
+  "fillStyle": "solid",
+  "strokeColor": "#1971c2",
+  "label": {
+   "text": "iPhone app\nSwiftUI thin client\nimports its own .p12",
+   "fontSize": 18
+  }
+ },
+ {
+  "type": "rectangle",
+  "id": "router",
+  "x": 420,
+  "y": 310,
+  "width": 200,
+  "height": 110,
+  "roundness": {
+   "type": 3
+  },
+  "backgroundColor": "#e9ecef",
+  "fillStyle": "solid",
+  "strokeColor": "#868e96",
+  "label": {
+   "text": "Home router\nport-forward\n443 \u2192 host",
+   "fontSize": 18
+  }
+ },
+ {
+  "type": "rectangle",
+  "id": "host",
+  "x": 700,
+  "y": 110,
+  "width": 700,
+  "height": 560,
+  "roundness": {
+   "type": 3
+  },
+  "backgroundColor": "#f8f9fa",
+  "fillStyle": "solid",
+  "strokeColor": "#e03131",
+  "strokeStyle": "solid",
+  "strokeWidth": 3
+ },
+ {
+  "type": "text",
+  "id": "hostt",
+  "x": 720,
+  "y": 122,
+  "text": "Home Docker host (Synology NAS) \u00b7 ios-app_wealth-suite_backend",
+  "fontSize": 18,
+  "strokeColor": "#e03131"
+ },
+ {
+  "type": "rectangle",
+  "id": "caddy",
+  "x": 740,
+  "y": 170,
+  "width": 300,
+  "height": 150,
+  "roundness": {
+   "type": 3
+  },
+  "backgroundColor": "#ffec99",
+  "fillStyle": "solid",
+  "strokeColor": "#f08c00",
+  "label": {
+   "text": "Caddy\nTLS \u00b7 mTLS client_auth\n/webhook \u00b7 /api \u00b7 else 404",
+   "fontSize": 18
+  }
+ },
+ {
+  "type": "rectangle",
+  "id": "app",
+  "x": 740,
+  "y": 420,
+  "width": 300,
+  "height": 170,
+  "roundness": {
+   "type": 3
+  },
+  "backgroundColor": "#b2f2bb",
+  "fillStyle": "solid",
+  "strokeColor": "#2f9e44",
+  "label": {
+   "text": "App (Starlette)\nHMAC check \u00b7 event store\n/api \u00b7 uid 10001\nread-only fs",
+   "fontSize": 18
+  }
+ },
+ {
+  "type": "rectangle",
+  "id": "db",
+  "x": 1095,
+  "y": 440,
+  "width": 295,
+  "height": 130,
+  "roundness": {
+   "type": 3
+  },
+  "backgroundColor": "#ffd8a8",
+  "fillStyle": "solid",
+  "strokeColor": "#e8590c",
+  "label": {
+   "text": "SQLite (WAL)\naccounts \u00b7 transactions\ninvestments \u00b7 events 90 d",
+   "fontSize": 18
+  }
+ },
+ {
+  "type": "rectangle",
+  "id": "sec",
+  "x": 1095,
+  "y": 190,
+  "width": 295,
+  "height": 110,
+  "roundness": {
+   "type": 3
+  },
+  "backgroundColor": "#ffc9c9",
+  "fillStyle": "solid",
+  "strokeColor": "#e03131",
+  "label": {
+   "text": "secrets.env (600)\nPowens client secret\nuser token: never leave",
+   "fontSize": 18
+  }
+ },
+ {
+  "type": "rectangle",
+  "id": "mac",
+  "x": 420,
+  "y": 640,
+  "width": 220,
+  "height": 120,
+  "roundness": {
+   "type": 3
+  },
+  "backgroundColor": "#e9ecef",
+  "fillStyle": "solid",
+  "strokeColor": "#868e96",
+  "label": {
+   "text": "Operator Mac\nkeychain \u00b7 deploy/\nmtls/ CA",
+   "fontSize": 18
+  }
+ },
+ {
+  "type": "arrow",
+  "id": "a1",
+  "x": 330,
+  "y": 220,
+  "width": 190,
+  "height": 90,
+  "points": [
+   [
+    0,
+    0
+   ],
+   [
+    190,
+    0
+   ],
+   [
+    190,
+    90
+   ]
+  ],
+  "endArrowhead": "arrow",
+  "strokeColor": "#7048e8"
+ },
+ {
+  "type": "text",
+  "id": "l1",
+  "x": 340,
+  "y": 190,
+  "text": "webhooks, HMAC signed",
+  "fontSize": 15,
+  "strokeColor": "#7048e8"
+ },
+ {
+  "type": "arrow",
+  "id": "a2",
+  "x": 320,
+  "y": 545,
+  "width": 200,
+  "height": 125,
+  "points": [
+   [
+    0,
+    0
+   ],
+   [
+    200,
+    0
+   ],
+   [
+    200,
+    -125
+   ]
+  ],
+  "endArrowhead": "arrow",
+  "strokeColor": "#1971c2"
+ },
+ {
+  "type": "text",
+  "id": "l2",
+  "x": 330,
+  "y": 555,
+  "text": "HTTPS + client cert",
+  "fontSize": 15,
+  "strokeColor": "#1971c2"
+ },
+ {
+  "type": "arrow",
+  "id": "a3",
+  "x": 620,
+  "y": 365,
+  "width": 120,
+  "height": 120,
+  "points": [
+   [
+    0,
+    0
+   ],
+   [
+    60,
+    0
+   ],
+   [
+    60,
+    -120
+   ],
+   [
+    120,
+    -120
+   ]
+  ],
+  "endArrowhead": "arrow",
+  "strokeColor": "#343a40"
+ },
+ {
+  "type": "arrow",
+  "id": "a4",
+  "x": 890,
+  "y": 320,
+  "width": 0,
+  "height": 100,
+  "points": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    100
+   ]
+  ],
+  "endArrowhead": "arrow",
+  "strokeColor": "#343a40"
+ },
+ {
+  "type": "text",
+  "id": "l4",
+  "x": 752,
+  "y": 340,
+  "text": "X-Mtls-Subject\nset by Caddy only",
+  "fontSize": 13,
+  "strokeColor": "#495057"
+ },
+ {
+  "type": "arrow",
+  "id": "a5",
+  "x": 1040,
+  "y": 505,
+  "width": 55,
+  "height": 0,
+  "points": [
+   [
+    0,
+    0
+   ],
+   [
+    55,
+    0
+   ]
+  ],
+  "endArrowhead": "arrow",
+  "strokeColor": "#343a40"
+ },
+ {
+  "type": "arrow",
+  "id": "a6",
+  "x": 1040,
+  "y": 470,
+  "width": 55,
+  "height": 225,
+  "points": [
+   [
+    0,
+    0
+   ],
+   [
+    30,
+    0
+   ],
+   [
+    28,
+    -225
+   ],
+   [
+    55,
+    -225
+   ]
+  ],
+  "endArrowhead": "arrow",
+  "strokeColor": "#e03131"
+ },
+ {
+  "type": "arrow",
+  "id": "a7",
+  "x": 740,
+  "y": 560,
+  "width": 728,
+  "height": 605,
+  "points": [
+   [
+    0,
+    0
+   ],
+   [
+    -60,
+    0
+   ],
+   [
+    -60,
+    240
+   ],
+   [
+    -728,
+    240
+   ],
+   [
+    -728,
+    -365
+   ],
+   [
+    -710,
+    -365
+   ]
+  ],
+  "endArrowhead": "arrow",
+  "strokeColor": "#7048e8",
+  "strokeStyle": "dashed"
+ },
+ {
+  "type": "text",
+  "id": "l7",
+  "x": 330,
+  "y": 772,
+  "text": "API calls: webview code, sync",
+  "fontSize": 15,
+  "strokeColor": "#7048e8"
+ },
+ {
+  "type": "arrow",
+  "id": "a8",
+  "x": 640,
+  "y": 700,
+  "width": 250,
+  "height": 110,
+  "points": [
+   [
+    0,
+    0
+   ],
+   [
+    250,
+    0
+   ],
+   [
+    250,
+    -110
+   ]
+  ],
+  "endArrowhead": "arrow",
+  "strokeColor": "#868e96",
+  "strokeStyle": "dashed"
+ },
+ {
+  "type": "text",
+  "id": "l8",
+  "x": 700,
+  "y": 708,
+  "text": "ssh: deploy, secrets",
+  "fontSize": 15,
+  "strokeColor": "#868e96"
+ }
+]

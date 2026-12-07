@@ -1,0 +1,43 @@
+name: CI
+
+# Replays the local pre-commit hooks (safety net for --no-verify and web edits) and scans the full history for
+# secrets. Linux only, a few minutes per run.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+# A new push to a PR cancels its previous run; runs on main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pre-commit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: pre-commit (same hooks as local)
+        run: pipx run pre-commit run --all-files --show-diff-on-failure
+
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # every commit of every branch and tag
+          persist-credentials: false
+      # The gitleaks version pinned in .pre-commit-config.yaml, over the whole history on every run.
+      # (gitleaks-action only scans the commits of the push or of the PR, except on schedule and workflow_dispatch.)
+      - name: gitleaks (full history)
+        run: pipx run pre-commit run gitleaks-history --hook-stage manual

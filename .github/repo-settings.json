@@ -1,0 +1,55 @@
+{
+  "$comment": "Repository settings, applied by the operator: GH_TOKEN=$(gh auth token) python3 .harness/scripts/repo-settings.py --apply (harness workflows are not vendored). Project file: adapt it, then change it by PR, never by hand in Settings. Add the required checks (job names) once the CI is stable: CI-BUDGET.md \u00a74.",
+  "repository": {
+    "description": "Self-hosted backend of the Personal wealth suite: Powens bank webhooks in, SQLite, mTLS API for an iPhone app. Single user, no third-party hosting.",
+    "delete_branch_on_merge": true
+  },
+  "topics": [
+    "personal-wealth-suite",
+    "personal-finance",
+    "self-hosted",
+    "powens",
+    "open-banking",
+    "webhook",
+    "mtls",
+    "caddy",
+    "starlette",
+    "sqlite",
+    "synology",
+    "docker"
+  ],
+  "rulesets": [
+    {
+      "name": "protected default branch",
+      "target": "branch",
+      "enforcement": "active",
+      "conditions": {
+        "ref_name": {
+          "include": [
+            "~DEFAULT_BRANCH"
+          ],
+          "exclude": []
+        }
+      },
+      "bypass_actors": [],
+      "rules": [
+        {
+          "type": "deletion"
+        },
+        {
+          "type": "non_fast_forward"
+        },
+        {
+          "type": "pull_request",
+          "parameters": {
+            "required_approving_review_count": 0,
+            "dismiss_stale_reviews_on_push": false,
+            "require_code_owner_review": false,
+            "require_last_push_approval": false,
+            "required_review_thread_resolution": true
+          }
+        }
+      ]
+    }
+  ]
+}

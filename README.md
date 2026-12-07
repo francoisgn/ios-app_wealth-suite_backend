@@ -1,1 +1,134 @@
-# ios-app_wealth-suite_backend
+# Personal wealth suite: backend
+
+![Python](https://img.shields.io/badge/Python-3.15-3776AB?logo=python&logoColor=white)
+![Starlette](https://img.shields.io/badge/Starlette-1.10-009485)
+![Caddy](https://img.shields.io/badge/Caddy-2.11_mTLS-1F88C0?logo=caddy&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-self--hosted-2496ED?logo=docker&logoColor=white)
+[![CI](https://github.com/francoisgn/ios-app_wealth-suite_backend/actions/workflows/ci.yml/badge.svg)](https://github.com/francoisgn/ios-app_wealth-suite_backend/actions/workflows/ci.yml)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm_Noncommercial_1.0.0-blue)](LICENSE.md)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_me_a_coffee-francoisgn-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/francoisgn)
+
+> Self-hosted backend of the **Personal wealth suite**: it receives the [Powens](https://docs.powens.com/) bank
+> aggregation webhooks, keeps the current state of your accounts, transactions and investments at home, and serves
+> it over mTLS to a single-user iPhone app.
+
+**TL;DR**: Powens pushes bank data to `/webhook/<EVENT>`. The app checks the HMAC signature, stores the raw event
+(idempotent, 90 days) and the derived state in SQLite. The [iPhone app](https://github.com/francoisgn/ios-app_wealth-suite)
+reads `/api/*` with a client certificate. The Powens `client_secret` and the user token never leave your host. One
+user, one host, no third-party hosting of bank data.
+
+- 🔒 **Fail closed**: no webhook secret → 503, bad signature or stale date → 401; `/api` without a verified client
+  certificate → 403.
+- 🏠 **Your data stays home**: SQLite on your own volume, no cloud database, no analytics.
+- 📱 **Thin client**: the phone holds a client certificate, never a bank credential.
+- 🤖 **Agent-ready**: issue-first workflow, TDD, adversarial review, via the
+  [Belayline](https://github.com/francoisgn/belayline-agentic-harness) harness.
+
+## Architecture
+
+![Personal wealth suite architecture: Powens webhooks and the iPhone app reach a home router, which forwards to Caddy (TLS, mTLS) and the Starlette app on the home Docker host; the app stores state in SQLite and keeps the Powens secrets](docs/diagrams/architecture.svg)
+
+<!-- Source: docs/diagrams/architecture.json → `python3 .harness/scripts/diagrams-render.py` → .excalidraw
+     (open it on excalidraw.com), then export the SVG from Excalidraw and stamp it (`--stamp architecture`). -->
+
+| Path | Role |
+|---|---|
+| `app/powens_webhook/` | `signature.py` (HMAC), `store.py` (SQLite + event handlers), `powens.py` (API client), `server.py` (routes), `__main__.py` (CLI) |
+| `Caddyfile`, `compose.yaml`, `Dockerfile` | the stack: TLS and mTLS at the edge, hardened containers (non-root, no capabilities, app filesystem read-only) |
+| `deploy/` | `deploy.sh` (tar over ssh, build, smoke test), `set-secrets.sh` (macOS keychain → `secrets.env`), `env.sh` + your `env.local.sh` |
+| `mtls/` | `make-ca.sh` (client CA, key in the keychain), `issue-client.sh` (2-year `.p12` per device) |
+
+### Endpoints
+
+| Route | Access | What |
+|---|---|---|
+| `POST /webhook/{EVENT}` | public, `BI-Signature` + `BI-Signature-Date` (±5 min) | store the event; `CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED` update the state, others are kept raw |
+| `GET /api/summary` | mTLS | net worth per currency, account count, connections and their state, last webhook |
+| `GET /api/accounts` | mTLS | accounts (balance, type, connector) |
+| `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000 |
+| `GET /api/investments` | mTLS | positions (ISIN, quantity, valuation, diff) |
+| `POST /api/webview/{connect,reconnect,manage}` | mTLS | Powens webview URL with a single-use code (`reconnect` needs `?connection_id=`) |
+| `POST /api/sync` | mTLS | asks Powens to refresh every connection (data comes back by webhook) |
+| `GET /healthz` | container only | liveness |
+
+## Run your own
+
+What you need: a [Powens](https://www.powens.com/) client application, a Docker host you control (tested on a
+Synology NAS, DSM 7, docker-compose 1.28), a DNS name pointing to your public IP, a router that forwards public
+port 443 to the host, a TLS certificate for that name, and a Mac (the scripts use the macOS keychain).
+
+```bash
+# 0. Your host values, never committed
+cp deploy/env.local.sh.example deploy/env.local.sh && $EDITOR deploy/env.local.sh
+
+# 1. Powens secrets (once), in the keychain: console → client application (client id/secret), domain name,
+#    then the HMAC auth provider (POST /webhooks/auth, type hmac_signature: its secret_key is shown once).
+for a in domain client-id client-secret webhook-secret; do security add-generic-password -s wealth-suite -a $a -w; done
+
+# 2. Client CA for /api (once): key in the keychain, certificate in mtls/client-ca.pem (git-ignored)
+mtls/make-ca.sh
+
+# 3. Deploy (ssh to the host), push the secrets, check
+deploy/deploy.sh && deploy/set-secrets.sh && deploy/deploy.sh --status
+
+# 4. Powens user (once): permanent token stored on the host data volume (mode 600)
+ssh <host> 'sudo docker exec wealth-suite python -m powens_webhook init-user'
+
+# 5. Powens console → Webhooks: one per event, https://<your-host>/webhook/<EVENT> (CONNECTION_SYNCED,
+#    ACCOUNT_SYNCED, CONNECTION_DELETED, ACCOUNT_DISABLED, USER_DELETED), with the HMAC provider.
+#    Register the app redirect URI (default patrimoine://powens-callback).
+
+# 6. A client certificate per device; the iPhone app imports the .p12 itself
+mtls/issue-client.sh iphone ~/somewhere-private
+```
+
+The server certificate is read from `certs/fullchain.pem` and `certs/privkey.pem` in the stack directory: issue
+it with your own ACME client (DNS-01 works behind a home router). Until then `deploy.sh` installs a 30-day
+self-signed placeholder. Caddy never runs ACME itself.
+
+### Migrating an existing install
+
+From an install made before the `wealth-suite` names (other compose project, stack directory or keychain service):
+stop and remove the old compose project first (it holds `PUBLIC_PORT`), move its `data/`, `certs/`, `caddy/` and
+`secrets.env` into the new `STACK_ROOT`, then `deploy/deploy.sh`. Either copy the keychain items to the
+`wealth-suite*` services, or set `KEYCHAIN_SERVICE` in `deploy/env.local.sh` to the old service (the `mtls/`
+scripts read it too).
+
+## Development
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r app/requirements-dev.txt && .venv/bin/pytest
+pre-commit run --all-files   # what CI runs: ruff, pytest, ShellCheck, hadolint, actionlint, zizmor, gitleaks
+```
+
+Everything is tested offline (`tests/`): signature, idempotency, state updates, mTLS header checks.
+
+## Security notes
+
+- The signed string is `METHOD.endpoint.date.body`. The Powens docs do not say whether `endpoint` is the path or
+  the full URL, nor whether a gzip body is signed compressed: all candidates are accepted, compared in constant
+  time. To be pinned on the first real delivery (#3).
+- The app port is never published. Caddy strips any incoming `X-Mtls-Subject` and sets it only for a verified
+  client certificate; the app refuses `/api` without it.
+- Lost phone: delete the CA key from the keychain, `mtls/make-ca.sh`, reissue the other devices, redeploy.
+- Logs carry event names and ids, never bodies or tokens.
+- Found a flaw? [SECURITY.md](SECURITY.md), privately.
+
+## Contributing
+
+Contributions are welcome, through issues first: describe the intent and the definition of done, claim it, write
+the test before the code, open a draft PR. The full path is in [CONTRIBUTING.md](CONTRIBUTING.md); coding agents
+also read [AGENTS.md](AGENTS.md).
+
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md): free to use, study, modify and share for any noncommercial purpose
+(personal use, research, education, charities, public institutions), keeping the license and the `Required Notice`
+line. Commercial use needs a separate license: open an issue to ask.
+
+## Support
+
+If this project saves you an afternoon, you can [buy me a coffee](https://buymeacoffee.com/francoisgn) ☕
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_me_a_coffee-francoisgn-FFDD00?logo=buymeacoffee&logoColor=black&style=for-the-badge)](https://buymeacoffee.com/francoisgn)
