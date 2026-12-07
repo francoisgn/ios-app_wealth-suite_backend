@@ -129,4 +129,4 @@ software under these terms.
 
 **Use** means anything you do with the software requiring one
 of your licenses.
-Required Notice: Copyright (c) 2026 francoisgn (https://github.com/francoisgn)
+Required Notice: Copyright (c) 2026 François Guillon (https://github.com/francoisgn)
