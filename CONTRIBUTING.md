@@ -48,6 +48,11 @@ harness, vendored in `.harness/`.
 Labels say where each issue stands: type, priority, difficulty, status (`status: needs-triage`,
 `status: needs-decision`, `status: ready`, `status: claimed`, `status: blocked`).
 
+## License of contributions
+
+The project is under [PolyForm Noncommercial 1.0.0](LICENSE.md). By opening a pull request you agree that your
+contribution is licensed under the same terms.
+
 ## Reporting a flaw
 
 Never in a public issue: see [SECURITY.md](SECURITY.md).

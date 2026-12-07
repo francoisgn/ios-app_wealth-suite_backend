@@ -6,6 +6,7 @@
 ![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-self--hosted-2496ED?logo=docker&logoColor=white)
 [![CI](https://github.com/francoisgn/ios-app_wealth-suite_backend/actions/workflows/ci.yml/badge.svg)](https://github.com/francoisgn/ios-app_wealth-suite_backend/actions/workflows/ci.yml)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm_Noncommercial_1.0.0-blue)](LICENSE.md)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_me_a_coffee-francoisgn-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/francoisgn)
 
 > Self-hosted backend of the **Personal wealth suite**: it receives the [Powens](https://docs.powens.com/) bank
@@ -119,6 +120,12 @@ Everything is tested offline (`tests/`): signature, idempotency, state updates, 
 Contributions are welcome, through issues first: describe the intent and the definition of done, claim it, write
 the test before the code, open a draft PR. The full path is in [CONTRIBUTING.md](CONTRIBUTING.md); coding agents
 also read [AGENTS.md](AGENTS.md).
+
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md): free to use, study, modify and share for any noncommercial purpose
+(personal use, research, education, charities, public institutions), keeping the license and the `Required Notice`
+line. Commercial use needs a separate license: open an issue to ask.
 
 ## Support
 
