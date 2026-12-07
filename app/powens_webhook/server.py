@@ -112,13 +112,13 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
         if denied := require_mtls(request):
             return denied
         q = request.query_params
-        try:
-            after = int(q.get("after", "0"))
-            limit = min(max(int(q.get("limit", "1000")), 1), 5000)
-        except ValueError:
-            return JSONResponse({"error": "after and limit must be integers"}, status_code=400)
-        if after < 0:
-            return JSONResponse({"error": "after must be 0 or more"}, status_code=400)
+        after_s, limit_s = q.get("after", "0"), q.get("limit", "1000")
+        # ASCII digits only: int() would accept "+1", "1_0", spaces and non-ASCII digits; 18 digits fit SQLite
+        if not re.fullmatch(r"[0-9]{1,18}", after_s) or not re.fullmatch(r"[0-9]{1,4}", limit_s):
+            return JSONResponse({"error": "after must be 0 or more, limit 1 to 5000"}, status_code=400)
+        after, limit = int(after_s), int(limit_s)
+        if not 1 <= limit <= 5000:
+            return JSONResponse({"error": "after must be 0 or more, limit 1 to 5000"}, status_code=400)
         return JSONResponse(store.balance_history(after, limit))
 
     async def api_investments(request: Request) -> JSONResponse:

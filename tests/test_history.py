@@ -98,7 +98,12 @@ def test_cursor_paging(store):
     assert page["next"] == page["rows"][-1]["seq"]
     rest = store.balance_history(page["next"], 3)
     assert [r["balance"] for r in rest["rows"]] == [3, 4] and rest["more"] is False
-    assert store.balance_history(rest["next"], 3) == {"rows": [], "next": rest["next"], "more": False}
+    assert store.balance_history(rest["next"], 3) == {
+        "rows": [],
+        "next": rest["next"],
+        "more": False,
+        "latest": rest["next"],
+    }
 
 
 @pytest.fixture
@@ -121,13 +126,53 @@ def test_api_returns_rows_after_cursor(client):
     assert again["rows"] == [] and again["next"] == body["next"]
 
 
-def test_api_limit_is_clamped(client):
-    post_synced(client)
-    assert len(client.get("/api/balances/history?limit=1", headers=MTLS).json()["rows"]) == 1
-    assert len(client.get("/api/balances/history?limit=0", headers=MTLS).json()["rows"]) == 1
-    assert client.get("/api/balances/history?limit=99999", headers=MTLS).status_code == 200
+def test_api_limit_bounds_and_default(client, monkeypatch):
+    seen = []
+    real = Store.balance_history
+    monkeypatch.setattr(Store, "balance_history", lambda self, a, n: seen.append(n) or real(self, a, n))
+    for q in ("", "?limit=1", "?limit=5000"):
+        assert client.get(f"/api/balances/history{q}", headers=MTLS).status_code == 200
+    assert seen == [1000, 1, 5000]
 
 
-@pytest.mark.parametrize("q", ["after=x", "after=-1", "limit=abc", "after=1.5"])
+@pytest.mark.parametrize(
+    "q",
+    [
+        "after=x",
+        "after=-1",
+        "after=1.5",
+        "after=%2B1",
+        "after=1_0",
+        "after=%201",
+        "after=\u0661",
+        "after=9223372036854775808",
+        "limit=abc",
+        "limit=0",
+        "limit=5001",
+    ],
+)
 def test_api_bad_params(client, q):
     assert client.get(f"/api/balances/history?{q}", headers=MTLS).status_code == 400
+
+
+def test_latest_lets_the_app_detect_a_restored_database(store):
+    assert store.balance_history(0, 10)["latest"] == 0
+    store.ingest("CONNECTION_SYNCED", synced(), 30)
+    page = store.balance_history(999, 10)
+    assert page["rows"] == [] and page["latest"] == 2
+
+
+def test_seq_is_never_reused(store):
+    store.ingest("CONNECTION_SYNCED", synced(), 30)
+    with store._conn() as db:
+        db.execute("DELETE FROM balance_history WHERE seq = 2")
+    store.ingest("CONNECTION_SYNCED", synced(1, wid=2), 30)
+    assert [r["seq"] for r in rows(store)] == [1, 3, 4]
+
+
+def test_account_deleted_then_reappearing_continues_its_history(store):
+    store.ingest("CONNECTION_SYNCED", synced(wid=1), 30)
+    store.ingest("CONNECTION_DELETED", {"id_webhook_data": 2, "connection": {"id": 3}}, 30)
+    store.ingest("CONNECTION_SYNCED", synced(wid=3), 30)
+    got = [(r["id_account"], r["disabled"]) for r in rows(store)]
+    assert got == [(11, False), (12, False), (11, True), (12, True), (11, False), (12, False)]

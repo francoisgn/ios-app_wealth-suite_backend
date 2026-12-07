@@ -169,15 +169,20 @@ class Store:
         return [dict(r) for r in rows]
 
     def balance_history(self, after: int, limit: int) -> dict[str, Any]:
-        """Observations with seq > after, oldest first; `next` is the cursor to pass back."""
+        """Observations with seq > after, oldest first; `next` is the cursor to pass back.
+
+        `latest` is the highest seq stored: a client cursor above it means the database was restored
+        from an older copy, and the client must pull again from 0.
+        """
         with self._conn() as db:
+            latest = db.execute("SELECT COALESCE(MAX(seq), 0) FROM balance_history").fetchone()[0]
             got = db.execute(
                 "SELECT seq, id_account, observed_at, balance, currency, type, disabled FROM balance_history"
                 " WHERE seq > ? ORDER BY seq LIMIT ?",
                 (after, limit + 1),
             ).fetchall()
         rows = [dict(r) | {"disabled": bool(r["disabled"])} for r in got[:limit]]
-        return {"rows": rows, "next": rows[-1]["seq"] if rows else after, "more": len(got) > limit}
+        return {"rows": rows, "next": rows[-1]["seq"] if rows else after, "more": len(got) > limit, "latest": latest}
 
     def summary(self) -> dict[str, Any]:
         with self._conn() as db:
