@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -95,10 +97,11 @@ CREATE TABLE IF NOT EXISTS edit_log (
     new_value TEXT,
     old_source TEXT,
     source TEXT,
+    actor TEXT NOT NULL,
     made_at TEXT,
     applied_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS applied_edits (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS applied_edits (id TEXT PRIMARY KEY, digest TEXT NOT NULL, applied_at TEXT NOT NULL);
 """
 
 
@@ -218,15 +221,24 @@ class Store:
         results = []
         with self._conn() as db:
             for e in edits:
-                if db.execute("SELECT 1 FROM applied_edits WHERE id = ?", (e["id"],)).fetchone():
-                    results.append({"id": e["id"], "status": "duplicate"})
+                digest = hashlib.sha256(json.dumps(e, sort_keys=True).encode()).hexdigest()
+                seen = db.execute("SELECT digest FROM applied_edits WHERE id = ?", (e["id"],)).fetchone()
+                if seen:
+                    if seen["digest"] == digest:
+                        results.append({"id": e["id"], "status": "duplicate"})
+                    else:
+                        results.append(
+                            {"id": e["id"], "status": "rejected", "reason": "id already used for another edit"}
+                        )
                     continue
                 reason = _edit_error(db, e)
                 if reason:
                     results.append({"id": e["id"], "status": "rejected", "reason": reason})
                     continue
                 _apply_edit(db, e)
-                db.execute("INSERT INTO applied_edits (id, applied_at) VALUES (?, ?)", (e["id"], _now()))
+                db.execute(
+                    "INSERT INTO applied_edits (id, digest, applied_at) VALUES (?, ?, ?)", (e["id"], digest, _now())
+                )
                 results.append({"id": e["id"], "status": "applied"})
         return results
 
@@ -245,8 +257,8 @@ class Store:
     def edit_log(self) -> list[dict[str, Any]]:
         with self._conn() as db:
             got = db.execute(
-                "SELECT edit_id, kind, item, field, old_value, new_value, old_source, source, made_at, applied_at"
-                " FROM edit_log ORDER BY id"
+                "SELECT edit_id, kind, item, field, old_value, new_value, old_source, source, actor, made_at,"
+                " applied_at FROM edit_log ORDER BY id"
             ).fetchall()
         return [
             dict(r)
@@ -302,10 +314,12 @@ EDITABLE: dict[str, dict[str, Any]] = {
         "share": lambda v: _is_number(v) and 0 <= v <= 100,
     },
 }
+SQLITE_INT = range(-(2**63), 2**63)
 ITEM_EXISTS = {
     "account": lambda db, item: (
         isinstance(item, int)
         and not isinstance(item, bool)
+        and item in SQLITE_INT
         and db.execute("SELECT 1 FROM accounts WHERE id = ?", (item,)).fetchone() is not None
     ),
 }
@@ -315,10 +329,20 @@ def _loads(value: str | None) -> Any:
     return None if value is None else json.loads(value)
 
 
+MADE_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})")
+MAX_CLOCK_AHEAD = timedelta(days=1)
+
+
+def _canonical(value: Any) -> Any:
+    """50.0 and 50 are the same value: stored as 50."""
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
 def _edit_error(db: sqlite3.Connection, e: dict[str, Any]) -> str | None:
-    if e.get("op") not in ("set", "clear"):
+    op, kind, field = e.get("op"), e.get("kind"), e.get("field")
+    if not isinstance(op, str) or op not in ("set", "clear"):
         return "bad op"
-    check = EDITABLE.get(e.get("kind"), {}).get(e.get("field"))  # type: ignore[arg-type]
+    check = EDITABLE.get(kind, {}).get(field) if isinstance(kind, str) and isinstance(field, str) else None
     if check is None:
         return "unknown kind or field"
     if not ITEM_EXISTS[e["kind"]](db, e.get("item")):
@@ -326,17 +350,19 @@ def _edit_error(db: sqlite3.Connection, e: dict[str, Any]) -> str | None:
     if e["op"] == "set" and not check(e.get("value")):
         return "bad value"
     made = e.get("made_at")
+    if not isinstance(made, str) or not MADE_AT_RE.fullmatch(made):
+        return "bad made_at"
     try:
-        if not isinstance(made, str) or datetime.fromisoformat(made).tzinfo is None:
+        if datetime.fromisoformat(made) > datetime.now(UTC) + MAX_CLOCK_AHEAD:
             return "bad made_at"
-    except ValueError:
+    except ValueError:  # e.g. month 13
         return "bad made_at"
     return None
 
 
 def _apply_edit(db: sqlite3.Connection, e: dict[str, Any]) -> None:
     key = (e["kind"], json.dumps(e["item"]), e["field"])
-    new_value = json.dumps(e["value"]) if e["op"] == "set" else None
+    new_value = json.dumps(_canonical(e["value"])) if e["op"] == "set" else None
     new_source = "iphone" if e["op"] == "set" else None
     old = db.execute("SELECT value, source FROM user_data WHERE kind = ? AND item = ? AND field = ?", key).fetchone()
     old_value, old_source = (old["value"], old["source"]) if old else (None, None)
@@ -351,9 +377,9 @@ def _apply_edit(db: sqlite3.Connection, e: dict[str, Any]) -> None:
     )
     db.execute(
         "INSERT INTO edit_log"
-        " (edit_id, kind, item, field, old_value, new_value, old_source, source, made_at, applied_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (e["id"], *key, old_value, new_value, old_source, new_source, e["made_at"], now),
+        " (edit_id, kind, item, field, old_value, new_value, old_source, source, actor, made_at, applied_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (e["id"], *key, old_value, new_value, old_source, new_source, "iphone", e["made_at"], now),
     )
 
 

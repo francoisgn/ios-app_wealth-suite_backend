@@ -147,7 +147,7 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             return JSONResponse({"error": "body too large"}, status_code=413)
         try:
             body = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: deeply nested arrays
             return JSONResponse({"error": "body must be JSON"}, status_code=400)
         edits = body.get("edits") if isinstance(body, dict) else None
         if not isinstance(edits, list):

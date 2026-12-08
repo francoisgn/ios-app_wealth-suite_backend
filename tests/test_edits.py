@@ -46,7 +46,7 @@ def test_set_is_applied_and_served(store):
 def test_replay_is_a_no_op(store):
     store.apply_edits([edit("e1")])
     before = store.user_data(0, 1000)
-    res = store.apply_edits([edit("e1", value="partner")])
+    res = store.apply_edits([edit("e1")])
     assert res == [{"id": "e1", "status": "duplicate"}]
     assert store.user_data(0, 1000) == before
 
@@ -63,10 +63,44 @@ def test_each_change_gets_a_new_seq_and_a_trace(store):
     rows = feed(store)
     assert len(rows) == 1 and rows[0]["seq"] > first
     log = store.edit_log()
-    assert [(x["edit_id"], x["old_value"], x["new_value"], x["source"], x["made_at"]) for x in log] == [
-        ("e1", None, "me", "iphone", MADE),
-        ("e2", "me", "partner", "iphone", MADE),
+    assert [(x["edit_id"], x["old_value"], x["new_value"], x["actor"], x["source"], x["made_at"]) for x in log] == [
+        ("e1", None, "me", "iphone", "iphone", MADE),
+        ("e2", "me", "partner", "iphone", "iphone", MADE),
     ]
+
+
+def test_iphone_wins_over_another_source_and_the_trace_keeps_it(store):
+    # a value written by another source (a host rule, #4) before the phone's offline edit arrives
+    with store._conn() as db:
+        db.execute("INSERT INTO user_data_seq DEFAULT VALUES")
+        db.execute(
+            "INSERT INTO user_data (kind, item, field, value, source, updated_at, seq)"
+            " VALUES ('account', '11', 'owner', '\"partner\"', 'rule', ?, 1)",
+            (MADE,),
+        )
+    store.apply_edits([edit("e1", value="me")])
+    assert current(store)[("account", 11, "owner")] == ("me", "iphone")
+    last = store.edit_log()[-1]
+    assert (last["old_value"], last["old_source"], last["new_value"], last["source"]) == (
+        "partner",
+        "rule",
+        "me",
+        "iphone",
+    )
+
+
+def test_same_number_as_float_is_not_a_change(store):
+    store.apply_edits([edit("e1", "share", 50)])
+    store.apply_edits([edit("e2", "share", 50.0)])
+    assert len(store.edit_log()) == 1 and feed(store)[0]["value"] == 50
+
+
+def test_id_reused_with_other_content_is_rejected(store):
+    store.apply_edits([edit("e1", value="me")])
+    assert store.apply_edits([edit("e1", value="partner")]) == [
+        {"id": "e1", "status": "rejected", "reason": "id already used for another edit"}
+    ]
+    assert current(store)[("account", 11, "owner")] == ("me", "iphone")
 
 
 def test_same_value_again_changes_nothing(store):
@@ -79,7 +113,8 @@ def test_same_value_again_changes_nothing(store):
 def test_clear_unpins(store):
     store.apply_edits([edit("e1"), edit("e2", op="clear")])
     assert current(store)[("account", 11, "owner")] == (None, None)
-    assert store.edit_log()[-1]["new_value"] is None
+    last = store.edit_log()[-1]
+    assert (last["new_value"], last["source"], last["actor"], last["old_source"]) == (None, None, "iphone", "iphone")
 
 
 def test_clear_of_nothing_writes_nothing(store):
@@ -102,6 +137,16 @@ def test_clear_of_nothing_writes_nothing(store):
         ({"op": "delete"}, "bad op"),
         ({"made_at": "yesterday"}, "bad made_at"),
         ({"made_at": "2026-12-08T09:00:00"}, "bad made_at"),
+        ({"made_at": "20261208T09+00"}, "bad made_at"),
+        ({"made_at": "9999-12-31T00:00:00+00:00"}, "bad made_at"),
+        ({"item": True}, "unknown item"),
+        ({"item": 2**63}, "unknown item"),
+        ({"item": 10**30}, "unknown item"),
+        ({"item": [11]}, "unknown item"),
+        ({"kind": []}, "unknown kind or field"),
+        ({"kind": {}}, "unknown kind or field"),
+        ({"field": ["owner"]}, "unknown kind or field"),
+        ({"op": []}, "bad op"),
     ],
 )
 def test_bad_edit_is_rejected_and_the_rest_applied(store, bad, reason):
@@ -157,7 +202,14 @@ def test_api_round_trip(client):
 
 @pytest.mark.parametrize(
     "body",
-    [b"not json", b"[]", b'{"edits": {}}', b'{"edits": [1]}', b'{"edits": [{"id": "x", "kind": "account"}]}'],
+    [
+        b"not json",
+        b"[]",
+        b'{"edits": {}}',
+        b'{"edits": [1]}',
+        b'{"edits": [{"id": "x", "kind": "account"}]}',
+        b"[" * 200000,
+    ],
 )
 def test_api_malformed_batch_or_edit(client, body):
     r = client.post("/api/edits", content=body, headers=MTLS | {"Content-Type": "application/json"})
@@ -186,3 +238,8 @@ def test_api_feed_bad_params(client, q):
 def test_api_body_too_large(client):
     big = {"edits": [edit("e1", value="x" * (1024 * 1024))]}
     assert client.post("/api/edits", json=big, headers=MTLS).status_code == 413
+
+
+def test_bool_item_is_not_account_1(store):
+    store.ingest("ACCOUNT_SYNCED", {"id": 1, "balance": 1.0, "currency": "EUR"}, 30)
+    assert store.apply_edits([edit("e1", item=True)])[0]["reason"] == "unknown item"

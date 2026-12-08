@@ -36,6 +36,10 @@
 	}
 
 	handle /api/* {
+		# the app refuses an edits batch over 1 MiB (413); this bound stops a bigger body before it is read
+		request_body {
+			max_size 2MB
+		}
 		# without a cert the fingerprint is sha256("") (e3b0c442…), not empty: test the subject (our certs all
 		# carry a CN; Caddy only fills it for a cert that verified against client-ca.pem)
 		@nocert not vars_regexp {http.request.tls.client.subject} ^.+$
