@@ -36,11 +36,24 @@ follow_log = logging.getLogger("powens_webhook.investments")
 EVENT_RE = re.compile(r"^[A-Z_]{1,64}$")
 MAX_BODY = 64 * 1024 * 1024
 MAX_GUNZIP = 256 * 1024 * 1024
-# a cursor or an id: ASCII digits only (int() would accept "+1", "1_0", spaces and non-ASCII digits);
-# 18 digits fit SQLite
+# an id in a path: ASCII digits only, at most 18 (same rule as `_cursor`)
 ID_RE = re.compile(r"[0-9]{1,18}")
 # one pass of the unit-value backfill stops after this many failed positions (Powens down: do not insist)
 BACKFILL_MAX_FAILURES = 3
+MAX_EDITS = 500
+MAX_EDITS_BODY = 1024 * 1024
+EDIT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _cursor(request: Request) -> tuple[int, int] | None:
+    """(after, limit) of a feed, or None if invalid. ASCII digits only: int() would accept "+1", "1_0",
+    spaces and non-ASCII digits; 18 digits fit SQLite."""
+    after_s = request.query_params.get("after", "0")
+    limit_s = request.query_params.get("limit", "1000")
+    if not re.fullmatch(r"[0-9]{1,18}", after_s) or not re.fullmatch(r"[0-9]{1,4}", limit_s):
+        return None
+    limit = int(limit_s)
+    return (int(after_s), limit) if 1 <= limit <= 5000 else None
 
 
 def create_app(settings: Settings | None = None, client: PowensClient | None = None) -> Starlette:
@@ -164,14 +177,10 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
         """One page of an append-only history: `?after=SEQ&limit=N`, shared by balances and investments."""
         if denied := require_mtls(request):
             return denied
-        q = request.query_params
-        after_s, limit_s = q.get("after", "0"), q.get("limit", "1000")
-        if not ID_RE.fullmatch(after_s) or not re.fullmatch(r"[0-9]{1,4}", limit_s):
+        cursor = _cursor(request)
+        if cursor is None:
             return JSONResponse({"error": "after must be 0 or more, limit 1 to 5000"}, status_code=400)
-        after, limit = int(after_s), int(limit_s)
-        if not 1 <= limit <= 5000:
-            return JSONResponse({"error": "after must be 0 or more, limit 1 to 5000"}, status_code=400)
-        return JSONResponse(read(after, limit))
+        return JSONResponse(read(*cursor))
 
     async def api_balance_history(request: Request) -> JSONResponse:
         return history(request, store.balance_history)
@@ -186,6 +195,35 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
         if not ID_RE.fullmatch(inv_id):
             return JSONResponse({"error": "investment id must be an integer"}, status_code=404)
         return JSONResponse(store.unitvalues(int(inv_id)))
+
+    async def api_edits(request: Request) -> JSONResponse:
+        if denied := require_mtls(request):
+            return denied
+        raw = await request.body()
+        if len(raw) > MAX_EDITS_BODY:
+            return JSONResponse({"error": "body too large"}, status_code=413)
+        try:
+            body = json.loads(raw)
+        except (ValueError, RecursionError):  # RecursionError: deeply nested arrays
+            return JSONResponse({"error": "body must be JSON"}, status_code=400)
+        edits = body.get("edits") if isinstance(body, dict) else None
+        if not isinstance(edits, list):
+            return JSONResponse({"error": 'body must be {"edits": [...]}'}, status_code=400)
+        if len(edits) > MAX_EDITS:
+            return JSONResponse({"error": f"at most {MAX_EDITS} edits per batch"}, status_code=413)
+        if not all(
+            isinstance(e, dict) and isinstance(e.get("id"), str) and EDIT_ID_RE.fullmatch(e["id"]) for e in edits
+        ):
+            return JSONResponse({"error": "each edit needs an id: 1 to 64 of A-Z a-z 0-9 _ -"}, status_code=400)
+        return JSONResponse({"results": store.apply_edits(edits)})
+
+    async def api_user_data(request: Request) -> JSONResponse:
+        if denied := require_mtls(request):
+            return denied
+        cursor = _cursor(request)
+        if cursor is None:
+            return JSONResponse({"error": "after must be 0 or more, limit 1 to 5000"}, status_code=400)
+        return JSONResponse(store.user_data(*cursor))
 
     async def api_investments(request: Request) -> JSONResponse:
         return require_mtls(request) or JSONResponse({"investments": store.investments()})
@@ -227,6 +265,8 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             Route("/api/investments/history", api_investment_history),
             Route("/api/investments/{id}/unitvalues", api_investment_unitvalues),
             Route("/api/balances/history", api_balance_history),
+            Route("/api/edits", api_edits, methods=["POST"]),
+            Route("/api/user-data", api_user_data),
             Route("/api/webview/{flow}", api_webview, methods=["POST"]),
             Route("/api/sync", api_sync, methods=["POST"]),
             Route("/healthz", healthz),
