@@ -49,6 +49,8 @@ user, one host, no third-party hosting of bank data.
 | `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000 |
 | `GET /api/investments` | mTLS | positions (ISIN, quantity, valuation, diff) |
 | `GET /api/balances/history?after=SEQ&limit=N` | mTLS | balance observations (one per change of balance, currency, type or disabled, never deleted), oldest first, `limit` 1 to 5000 (default 1000, else 400); returns `rows`, `next` (cursor), `more` and `latest` (highest seq: a cursor above it means a restored database, pull again from 0). The app computes days, totals and changes |
+| `POST /api/edits` | mTLS | the phone's edits, replayed from its offline queue: `{"edits": [{id, kind, item, field, op: set\|clear, value, made_at}]}`, at most 500 and 1 MiB; one result per edit (`applied`, `duplicate` on replay, `rejected` with a reason), applied in order; a `set` pins the field (source `iphone`), `clear` unpins it; every change traced. Editable now: `account.owner` (`me`, `partner`, `joint`), `account.share` (0 to 100) |
+| `GET /api/user-data?after=SEQ&limit=N` | mTLS | current values of the edited fields, changed after the cursor; same contract as `/api/balances/history` |
 | `POST /api/webview/{connect,reconnect,manage}` | mTLS | Powens webview URL with a single-use code (`reconnect` needs `?connection_id=`) |
 | `POST /api/sync` | mTLS | asks Powens to refresh every connection (data comes back by webhook) |
 | `GET /healthz` | container only | liveness |
