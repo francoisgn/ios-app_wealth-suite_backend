@@ -12,7 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-from collections.abc import Iterable
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 
@@ -32,26 +32,32 @@ def parse_date(value: str) -> datetime | None:
     return parsed
 
 
-def verify(
+def match(
     *,
     secret: str,
     method: str,
-    endpoints: Iterable[str],
+    endpoints: Mapping[str, str],
     date: str | None,
-    bodies: Iterable[bytes],
+    bodies: Mapping[str, bytes],
     signature: str | None,
     now: datetime,
     max_skew_seconds: int,
-) -> bool:
-    """True if the signature matches one (endpoint, body) candidate and the date is fresh."""
+) -> str | None:
+    """Name ("<endpoint>/<body>") of the candidate the signature matches, or None (bad or stale).
+
+    Logged at each delivery (#3) so that, once the real form is known, only that one is accepted.
+    """
     if not secret or not signature or not date:
-        return False
+        return None
     signed_at = parse_date(date)
     if signed_at is None or abs((now - signed_at).total_seconds()) > max_skew_seconds:
-        return False
-    match = False
-    for endpoint in endpoints:
-        for body in bodies:
+        return None
+    found = None
+    for e_name, endpoint in endpoints.items():
+        for b_name, body in bodies.items():
             # no early exit: same work whatever candidate matches
-            match |= hmac.compare_digest(compute(secret, method, endpoint, date, body), signature)
-    return match
+            # bytes: compare_digest raises on non-ASCII str, and a header can carry any latin-1 character
+            ok = hmac.compare_digest(compute(secret, method, endpoint, date, body).encode(), signature.encode())
+            if ok and found is None:
+                found = f"{e_name}/{b_name}"
+    return found
