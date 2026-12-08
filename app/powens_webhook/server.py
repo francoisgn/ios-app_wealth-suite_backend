@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import re
+import zlib
 from datetime import UTC, datetime
 
 from starlette.applications import Starlette
@@ -52,7 +53,7 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             try:
                 with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
                     body = gz.read(MAX_GUNZIP + 1)
-            except OSError:
+            except (OSError, EOFError, zlib.error):
                 return PlainTextResponse("bad gzip\n", status_code=400)
             if len(body) > MAX_GUNZIP:
                 return PlainTextResponse("too large\n", status_code=413)
@@ -76,8 +77,9 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
         try:
             payload = json.loads(body)
         except ValueError:
-            return PlainTextResponse("bad json\n", status_code=400)
+            payload = None
         if not isinstance(payload, dict):
+            log.warning("webhook %s refused: bad json signature=%s", event, candidate)
             return PlainTextResponse("bad json\n", status_code=400)
         new = store.ingest(event, payload, s.event_retention_days)
         log.info(

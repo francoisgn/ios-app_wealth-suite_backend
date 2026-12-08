@@ -12,7 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 
@@ -56,33 +56,8 @@ def match(
     for e_name, endpoint in endpoints.items():
         for b_name, body in bodies.items():
             # no early exit: same work whatever candidate matches
-            if hmac.compare_digest(compute(secret, method, endpoint, date, body), signature) and found is None:
+            # bytes: compare_digest raises on non-ASCII str, and a header can carry any latin-1 character
+            ok = hmac.compare_digest(compute(secret, method, endpoint, date, body).encode(), signature.encode())
+            if ok and found is None:
                 found = f"{e_name}/{b_name}"
     return found
-
-
-def verify(
-    *,
-    secret: str,
-    method: str,
-    endpoints: Iterable[str],
-    date: str | None,
-    bodies: Iterable[bytes],
-    signature: str | None,
-    now: datetime,
-    max_skew_seconds: int,
-) -> bool:
-    """True if the signature matches one (endpoint, body) candidate and the date is fresh."""
-    return (
-        match(
-            secret=secret,
-            method=method,
-            endpoints={str(i): e for i, e in enumerate(endpoints)},
-            date=date,
-            bodies={str(i): b for i, b in enumerate(bodies)},
-            signature=signature,
-            now=now,
-            max_skew_seconds=max_skew_seconds,
-        )
-        is not None
-    )
