@@ -213,7 +213,7 @@ class Store:
         out = []
         for r in rows:
             inv = dict(r)
-            out.append(inv | _raw_fields(_loads(inv.pop("raw"))))
+            out.append(inv | _raw_fields(_raw_object(inv.pop("raw"))))
         return out
 
     def connections(self) -> list[dict[str, Any]]:
@@ -361,7 +361,7 @@ def _record_balance(db: sqlite3.Connection, acc_id: int, *, disabled: bool | Non
     )
 
 
-def _loads(raw: str) -> dict[str, Any]:
+def _raw_object(raw: str) -> dict[str, Any]:
     try:
         obj = json.loads(raw)
     except ValueError:
@@ -394,7 +394,7 @@ def _raw_fields(inv: dict[str, Any]) -> dict[str, Any]:
 def _stored_position(row: sqlite3.Row) -> dict[str, Any]:
     """A row of `investments` as the Powens object it came from (the columns win over `raw`)."""
     columns = {k: row[k] for k in ("id", "label", "code", "quantity", "unitvalue", "valuation")}
-    return _loads(row["raw"]) | columns
+    return _raw_object(row["raw"]) | columns
 
 
 def _last_observation(db: sqlite3.Connection, inv_id: int) -> sqlite3.Row | None:
