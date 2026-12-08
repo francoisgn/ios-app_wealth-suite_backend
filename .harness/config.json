@@ -94,7 +94,7 @@
   "compliance": [],
   "readme": {
     "badges": true,
-    "image": false,
+    "image": true,
     "architecture": "excalidraw",
     "progress": false,
     "quickstart": true,

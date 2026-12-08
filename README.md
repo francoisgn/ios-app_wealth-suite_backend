@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/design/header-dark.png">
-  <img alt="Wealth Suite Backend: what grows slowly lasts long" src="docs/design/header-light.png">
+  <img alt="Wealth SH : Backend, what grows slowly lasts long" src="docs/design/header-light.png">
 </picture>
 
 # Personal wealth suite: backend
