@@ -28,7 +28,7 @@ from starlette.routing import Route
 from . import signature
 from .config import Settings
 from .powens import PowensClient, PowensError
-from .store import Store
+from .store import Store, UnusableList
 
 log = logging.getLogger("powens_webhook")
 # what happens after the webhook was answered: its own name, one webhook = one line in the parent logger
@@ -38,7 +38,8 @@ MAX_BODY = 64 * 1024 * 1024
 MAX_GUNZIP = 256 * 1024 * 1024
 # an id in a path: ASCII digits only, at most 18 (same rule as `_cursor`)
 ID_RE = re.compile(r"[0-9]{1,18}")
-# one pass of the unit-value backfill stops after this many failed positions (Powens down: do not insist)
+# one pass of the unit-value backfill stops after this many failed positions (Powens down: do not insist);
+# the next pass starts with the positions this one did not reach (`Store.pending_unitvalues`)
 BACKFILL_MAX_FAILURES = 3
 MAX_EDITS = 500
 MAX_EDITS_BODY = 1024 * 1024
@@ -80,10 +81,11 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
                         store.replace_investments(powens.investments("connections", conn_id), connection=conn_id)
                 elif isinstance(payload.get("id"), int):
                     store.replace_investments(powens.investments("accounts", payload["id"]), account=payload["id"])
-            except PowensError as e:
+            except (PowensError, UnusableList) as e:
                 follow_log.error("investments refresh after %s failed: %s", event, e)
             failures = 0
             for inv_id in store.pending_unitvalues():
+                store.unitvalues_attempted(inv_id)
                 try:
                     store.save_unitvalues(inv_id, powens.investment_unitvalues(inv_id))
                 except PowensError as e:

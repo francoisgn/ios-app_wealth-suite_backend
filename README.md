@@ -75,11 +75,19 @@ user, one host, no third-party hosting of bank data.
   ([investments](https://docs.powens.com/api-reference/products/wealth-aggregation/investments)) and only a
   position missing from that list is marked gone. Whether these lists return positions with a deletion date is
   not documented: both cases are handled, to be confirmed on the first real delivery (#18).
+- **Only a complete list proves an absence**: Powens lists are paginated
+  ([API design](https://docs.powens.com/api-reference/overview/api-design), `limit` at most 1000). The backend
+  asks for `limit=1000` and refuses an answer that names a next page or holds 1000 items; next pages are not
+  followed. A list is also refused when one of its positions cannot be filed under an account (in a
+  connection's list: no integer `id_account`; in an account's list: another account's id, a missing one being
+  that account). A refused list changes nothing and is logged.
 - **Unit values before the first sight**: for each live position, `GET /users/me/investments/{id}/history`
   ([wealth guide](https://docs.powens.com/documentation/integration-guides/wealth-and-loans)) is pulled once and
   served by `/api/investments/{id}/unitvalues`. Powens keeps these from its own first collection, often one month
-  deep, sometimes a single day. A failed pull is tried again after the next sync webhook (at most three failures
-  per pass); values after the first sight are in the history rows (`vdate`, `unitvalue`).
+  deep, sometimes a single day. A failed pull is tried again after the next sync webhook: a pass stops after
+  three failures, and the next one starts with the positions never tried, then those tried longest ago. A
+  history of 1000 values or more, or in several pages, is refused like the lists above. Values after the first
+  sight are in the history rows (`vdate`, `unitvalue`).
 - A Powens call that fails never fails the webhook: the state from the webhook is kept, the failure is logged
   with the route and the status only.
 - `python -m powens_webhook status` prints counts (`counts`): `investments` should equal

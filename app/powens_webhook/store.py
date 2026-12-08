@@ -100,10 +100,12 @@ CREATE TABLE IF NOT EXISTS investment_unitvalues (
     unitvalue REAL,
     PRIMARY KEY (id_investment, vdate)
 );
--- one row per position whose unit-value history was pulled: absent = still to pull
+-- one row per position whose unit-value history was asked for: done_at null = still to pull;
+-- attempt orders the retries (a counter, not a time: the position tried longest ago comes first)
 CREATE TABLE IF NOT EXISTS investment_backfill (
     id_investment INTEGER PRIMARY KEY,
-    done_at TEXT NOT NULL
+    attempt INTEGER NOT NULL,
+    done_at TEXT
 );
 -- the phone's edits (write API, #11): current value per (kind, item, field), a trace of every change,
 -- and the ids already applied (a replayed edit is a no-op)
@@ -143,6 +145,10 @@ _HISTORY_INSERT = (
     " :observed_at, :vdate, :code, :label, :quantity, :unitprice, :unitvalue, :valuation, :currency,"
     " :asset_category, :deleted)"
 )
+
+
+class UnusableList(ValueError):
+    """A list from the Powens API that cannot be applied as a whole portfolio (the message carries no bank data)."""
 
 
 def _now() -> str:
@@ -283,7 +289,9 @@ class Store:
     def unitvalues(self, inv_id: int) -> dict[str, Any]:
         """Unit values Powens held for a position before this store saw it; `backfilled` false = not pulled yet."""
         with self._conn() as db:
-            done = db.execute("SELECT 1 FROM investment_backfill WHERE id_investment = ?", (inv_id,)).fetchone()
+            done = db.execute(
+                "SELECT 1 FROM investment_backfill WHERE id_investment = ? AND done_at IS NOT NULL", (inv_id,)
+            ).fetchone()
             got = db.execute(
                 "SELECT vdate, unitvalue FROM investment_unitvalues WHERE id_investment = ? ORDER BY vdate", (inv_id,)
             ).fetchall()
@@ -300,7 +308,7 @@ class Store:
             "investment_history_positions": "SELECT COUNT(DISTINCT id_investment) FROM investment_history",
             "investment_history_live_positions": "SELECT COUNT(*) FROM investment_history WHERE deleted = 0"
             " AND seq IN (SELECT MAX(seq) FROM investment_history GROUP BY id_investment)",
-            "unitvalues_backfilled": "SELECT COUNT(*) FROM investment_backfill",
+            "unitvalues_backfilled": "SELECT COUNT(*) FROM investment_backfill WHERE done_at IS NOT NULL",
         }
         live = sum(not inv["deleted"] for inv in self.investments())
         with self._conn() as db:
@@ -315,7 +323,16 @@ class Store:
 
         Unlike a webhook list, this one is the whole portfolio: a stored position it does not hold is gone
         (a `deleted` history row, removed from the current state). Only enabled accounts we know are touched.
+        Every item must be attributable to an account, else `UnusableList` and nothing is applied: an item
+        filed nowhere would make its position look gone. In an account's list a missing `id_account` is that
+        account; any other account there, or no integer `id_account` in a connection's list, is refused.
         """
+        by_account: dict[int, list[dict[str, Any]]] = {}
+        for inv in investments:
+            acc_id = inv.get("id_account", account)
+            if type(acc_id) is not int or (account is not None and acc_id != account):
+                raise UnusableList("a listed position has no usable id_account")
+            by_account.setdefault(acc_id, []).append(inv)
         with self._conn() as db:
             if account is not None:
                 scope = db.execute("SELECT id FROM accounts WHERE id = ? AND disabled = 0", (account,))
@@ -324,7 +341,7 @@ class Store:
                     "SELECT id FROM accounts WHERE id_connection = ? AND disabled = 0 ORDER BY id", (connection,)
                 )
             for (acc_id,) in scope.fetchall():
-                listed = [inv for inv in investments if inv.get("id_account") == acc_id]
+                listed = by_account.get(acc_id, [])
                 for inv in listed:
                     _upsert_investment(db, inv, acc_id)
                 keep = {inv["id"] for inv in listed}
@@ -335,14 +352,27 @@ class Store:
                         db.execute("DELETE FROM investments WHERE id = ?", (inv_id,))
 
     def pending_unitvalues(self) -> list[int]:
-        """Live positions whose Powens unit-value history was never pulled."""
+        """Live positions whose Powens unit-value history is still to pull: never tried first, then the one
+        tried longest ago, so that positions that keep failing cannot keep the others waiting."""
         with self._conn() as db:
             got = db.execute(
-                "SELECT id_investment FROM investment_history WHERE deleted = 0"
-                " AND seq IN (SELECT MAX(seq) FROM investment_history GROUP BY id_investment)"
-                " AND id_investment NOT IN (SELECT id_investment FROM investment_backfill) ORDER BY id_investment"
+                "SELECT h.id_investment FROM investment_history h"
+                " LEFT JOIN investment_backfill b ON b.id_investment = h.id_investment"
+                " WHERE h.deleted = 0 AND b.done_at IS NULL"
+                " AND h.seq IN (SELECT MAX(seq) FROM investment_history GROUP BY id_investment)"
+                " ORDER BY COALESCE(b.attempt, 0), h.id_investment"
             ).fetchall()
         return [r[0] for r in got]
+
+    def unitvalues_attempted(self, inv_id: int) -> None:
+        """Note that the position's unit-value history is being asked for (moves it to the end of the retries)."""
+        with self._conn() as db:
+            db.execute(
+                "INSERT INTO investment_backfill (id_investment, attempt)"
+                " VALUES (?, (SELECT COALESCE(MAX(attempt), 0) + 1 FROM investment_backfill))"
+                " ON CONFLICT (id_investment) DO UPDATE SET attempt = excluded.attempt",
+                (inv_id,),
+            )
 
     def save_unitvalues(self, inv_id: int, values: list[dict[str, Any]]) -> None:
         """Store a position's unit-value history and mark it pulled (entries without a date are skipped)."""
@@ -355,7 +385,9 @@ class Store:
                         (inv_id, v["vdate"], _num(v.get("unitvalue"))),
                     )
             db.execute(
-                "INSERT OR REPLACE INTO investment_backfill (id_investment, done_at) VALUES (?, ?)", (inv_id, _now())
+                "INSERT INTO investment_backfill (id_investment, attempt, done_at) VALUES (?, 0, ?)"
+                " ON CONFLICT (id_investment) DO UPDATE SET done_at = excluded.done_at",
+                (inv_id, _now()),
             )
 
     # --- the phone's edits (#11)

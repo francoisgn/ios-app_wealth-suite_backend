@@ -97,6 +97,8 @@ def test_cursor_paging(store):
     assert page["next"] == page["rows"][-1]["seq"]
     rest = store.balance_history(page["next"], 3)
     assert [r["balance"] for r in rest["rows"]] == [3, 4] and rest["more"] is False
+    full = store.balance_history(0, 5)  # exactly a full page: nothing more
+    assert len(full["rows"]) == 5 and full["more"] is False
     assert store.balance_history(rest["next"], 3) == {
         "rows": [],
         "next": rest["next"],

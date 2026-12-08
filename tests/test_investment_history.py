@@ -1,6 +1,7 @@
 import copy
 import json
 import logging
+import threading
 
 import httpx
 import pytest
@@ -191,7 +192,7 @@ def test_replace_by_connection_covers_its_enabled_accounts_only(store):
 
 def test_replace_ignores_positions_of_accounts_outside_its_scope(store):
     store.ingest("CONNECTION_SYNCED", synced(ETF, wid=1), 30)
-    store.replace_investments([ETF, FUND | {"id_account": 77}], account=12)
+    store.replace_investments([ETF, FUND | {"id_account": 77}], connection=3)  # 77: an account we do not hold
     assert brief(store) == [(900, 4500.0, False)]
     store.ingest("ACCOUNT_DISABLED", {"id_webhook_data": 2, "id": 12}, 30)
     store.replace_investments([ETF], account=12)  # a late answer for an account disabled meanwhile
@@ -232,6 +233,8 @@ def test_cursor_paging_and_latest(store):
     assert page["next"] == page["rows"][-1]["seq"]
     rest = store.investment_history(page["next"], 3)
     assert [r["valuation"] for r in rest["rows"]] == [4.0] and rest["more"] is False
+    full = store.investment_history(0, 4)  # exactly a full page: nothing more
+    assert len(full["rows"]) == 4 and full["more"] is False
     assert store.investment_history(rest["next"], 3) == {"rows": [], "next": 4, "more": False, "latest": 4}
     restored = store.investment_history(999, 3)
     assert restored["rows"] == [] and restored["latest"] == 4
@@ -357,6 +360,7 @@ class Powens:
         self.portfolio = portfolio
         self.calls = []
         self.fail = set()
+        self.extra = {}
         self.values = {
             900: [
                 {"id": 2, "id_investment": 900, "vdate": "2026-12-03", "unitvalue": 449.0},
@@ -374,10 +378,11 @@ class Powens:
         assert request.headers["authorization"] == "Bearer usertoken"
         if path in self.fail:
             return httpx.Response(500, json={"code": "internalServerError", "description": "LEAK ETF World 4500"})
+        assert request.url.params["limit"] == "1000"  # the documented maximum, asked explicitly
         if path.endswith("/history"):
             inv_id = int(path.split("/")[1])
-            return httpx.Response(200, json={"investmentvalues": self.values.get(inv_id, [])})
-        return httpx.Response(200, json={"investments": self.portfolio})
+            return httpx.Response(200, json={"investmentvalues": self.values.get(inv_id, [])} | self.extra)
+        return httpx.Response(200, json={"investments": self.portfolio} | self.extra)
 
     def history(self):
         return self.app.get("/api/investments/history", headers=MTLS).json()["rows"]
@@ -518,6 +523,8 @@ def test_saving_unit_values_twice_is_idempotent(store):
     store.save_unitvalues(900, [{"vdate": "2026-12-02", "unitvalue": 441.0}])
     assert store.unitvalues(900)["unitvalues"] == [{"vdate": "2026-12-02", "unitvalue": 441.0}]
     assert store.pending_unitvalues() == []
+    store.unitvalues_attempted(900)  # a late attempt mark does not undo a finished backfill
+    assert store.pending_unitvalues() == [] and store.unitvalues(900)["backfilled"] is True
 
 
 @pytest.mark.parametrize("inv_id", ["x", "-1", "1.5", "9223372036854775808"])
@@ -548,3 +555,161 @@ def test_status_prints_counts_only(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert json.loads(out)["counts"]["investment_history_live_positions"] == 2
     assert "ETF World" not in out and "FR0011869353" not in out
+
+
+# --- review round 1
+
+
+def test_a_failing_backfill_does_not_starve_the_other_positions(powens):
+    many = [ETF | {"id": 900 + i} for i in range(5)]
+    powens.portfolio = many
+    powens.fail = {f"investments/{i}/history" for i in (900, 901, 902)}
+    pulls = []
+    for wid in (1, 2, 3):
+        powens.calls.clear()
+        post(powens.app, "CONNECTION_SYNCED", synced(*many, wid=wid))
+        pulls.append([int(c.split("/")[1]) for c in powens.calls if c.endswith("/history")])
+    # never tried first, then the oldest attempt; a pass still stops after three failures
+    assert pulls == [[900, 901, 902], [903, 904, 900, 901, 902], [900, 901, 902]]
+    assert [powens.unitvalues(i)["backfilled"] for i in range(900, 905)] == [False, False, False, True, True]
+
+
+def test_the_oldest_attempt_is_retried_first(store):
+    store.ingest("CONNECTION_SYNCED", synced(ETF, FUND, ETF | {"id": 902}), 30)
+    assert store.pending_unitvalues() == [900, 901, 902]
+    store.unitvalues_attempted(900)
+    assert store.pending_unitvalues() == [901, 902, 900]
+    store.unitvalues_attempted(902)
+    store.unitvalues_attempted(900)
+    assert store.pending_unitvalues() == [901, 902, 900]
+    assert store.counts()["unitvalues_backfilled"] == 0 and store.unitvalues(900)["backfilled"] is False
+
+
+NEXT = {"next": {"href": "https://demo-sandbox.biapi.pro/2.0/users/me/investments?offset=1"}}
+
+
+@pytest.mark.parametrize("extra", [{"_links": NEXT}, {"_link": NEXT}], ids=["_links", "_link"])
+def test_a_paged_list_is_not_the_whole_portfolio(powens, caplog, extra):
+    # Powens lists are paginated (API design, "Lists pagination"): a page with a next link proves no absence
+    post(powens.app, "CONNECTION_SYNCED", synced(ETF, FUND, wid=1))
+    powens.portfolio = [ETF]
+    powens.extra = extra
+    with caplog.at_level(logging.INFO, logger="powens_webhook"):
+        assert post(powens.app, "CONNECTION_SYNCED", synced(ETF, wid=2)).status_code == 200
+        assert post(powens.app, "ACCOUNT_SYNCED", account_synced(ETF, wid=3)).status_code == 200
+    assert [(r["id_investment"], r["deleted"]) for r in powens.history()] == [(900, False), (901, False)]
+    assert "connections/3/investments: more than one page" in caplog.text
+    assert "accounts/12/investments: more than one page" in caplog.text
+
+
+def test_a_full_page_is_not_the_whole_portfolio(powens):
+    post(powens.app, "CONNECTION_SYNCED", synced(ETF, FUND, wid=1))
+    powens.portfolio = [ETF | {"id": 2000 + i} for i in range(1000)]
+    post(powens.app, "CONNECTION_SYNCED", synced(ETF, wid=2))
+    assert [(r["id_investment"], r["deleted"]) for r in powens.history()] == [(900, False), (901, False)]
+
+
+def test_a_last_page_is_the_whole_portfolio(powens):
+    post(powens.app, "CONNECTION_SYNCED", synced(ETF, FUND, wid=1))
+    powens.portfolio = [ETF]
+    powens.extra = {"_links": {"self": {"href": "https://demo-sandbox.biapi.pro/x"}, "prev": None, "next": None}}
+    post(powens.app, "CONNECTION_SYNCED", synced(ETF, wid=2))
+    assert [(r["id_investment"], r["deleted"]) for r in powens.history()][2:] == [(901, True)]
+
+
+def test_a_paged_unit_value_history_is_not_marked_backfilled(powens):
+    powens.extra = {"_links": NEXT}
+    powens.portfolio = None  # the list fails too (unexpected shape): only the history route matters here
+    post(powens.app, "CONNECTION_SYNCED", synced(ETF, wid=1))
+    assert powens.unitvalues(900) == {"id_investment": 900, "backfilled": False, "unitvalues": []}
+    with pytest.raises(PowensError, match="more than one page"):
+        powens.client.investment_unitvalues(900)
+
+
+def test_an_account_list_item_without_id_account_belongs_to_that_account(powens):
+    post(powens.app, "CONNECTION_SYNCED", synced(ETF, FUND, wid=1))
+    bare = {k: v for k, v in ETF.items() if k != "id_account"} | {"valuation": 4700.0}
+    powens.portfolio = [bare]
+    assert post(powens.app, "ACCOUNT_SYNCED", account_synced(wid=2)).status_code == 200
+    got = [(r["id_investment"], r["id_account"], r["valuation"], r["deleted"]) for r in powens.history()[2:]]
+    assert got == [(900, 12, 4700.0, False), (901, 12, 500.0, True)]
+
+
+@pytest.mark.parametrize("id_account", [None, "12", 12.0, True], ids=repr)
+def test_a_connection_list_item_without_a_usable_id_account_refuses_the_list(powens, caplog, id_account):
+    post(powens.app, "CONNECTION_SYNCED", synced(ETF, FUND, wid=1))
+    bad = {k: v for k, v in FUND.items() if k != "id_account"} | (
+        {} if id_account is None else {"id_account": id_account}
+    )
+    powens.portfolio = [ETF | {"valuation": 4700.0}, bad]
+    with caplog.at_level(logging.INFO, logger="powens_webhook"):
+        assert post(powens.app, "CONNECTION_SYNCED", synced(ETF, FUND, wid=2)).status_code == 200
+    # nothing of the list is applied, not even its readable items
+    assert [(r["id_investment"], r["valuation"], r["deleted"]) for r in powens.history()] == [
+        (900, 4500.0, False),
+        (901, 500.0, False),
+    ]
+    assert "investments refresh after CONNECTION_SYNCED failed" in caplog.text and "Fonds euro" not in caplog.text
+
+
+def test_an_account_list_item_of_another_account_refuses_the_list(powens):
+    post(powens.app, "CONNECTION_SYNCED", synced(ETF, FUND, wid=1))
+    powens.portfolio = [ETF, FUND | {"id_account": 11}]
+    post(powens.app, "ACCOUNT_SYNCED", account_synced(wid=2))
+    assert [(r["id_investment"], r["deleted"]) for r in powens.history()] == [(900, False), (901, False)]
+
+
+def test_a_position_already_deleted_gets_no_second_deleted_row(store):
+    gone = ETF | {"deleted": "2026-12-06 08:00:00"}
+    store.ingest("CONNECTION_SYNCED", synced(ETF, FUND, wid=1), 30)
+    store.ingest("CONNECTION_SYNCED", synced(gone, FUND | {"deleted": "2026-12-06 08:00:00"}, wid=2), 30)
+    assert len(rows(store)) == 4
+    store.replace_investments([FUND | {"deleted": "2026-12-06 08:00:00"}], account=12)  # 900 leaves the list
+    assert len(rows(store)) == 4
+    store.ingest("ACCOUNT_DISABLED", {"id_webhook_data": 3, "id": 12}, 30)  # 901 still stored, flagged
+    assert len(rows(store)) == 4
+    store.ingest("CONNECTION_SYNCED", synced(gone, wid=4), 30)
+    store.ingest("CONNECTION_DELETED", {"id_webhook_data": 5, "connection": {"id": 3}}, 30)
+    assert len(rows(store)) == 4
+
+
+@pytest.mark.parametrize("field", ["quantity", "unitprice", "unitvalue", "valuation"])
+def test_a_decimal_sent_as_text_is_the_same_value(store, field):
+    # Powens types these as Decimal; whatever the JSON form, an unchanged value writes nothing
+    store.ingest("CONNECTION_SYNCED", synced(ETF, wid=1), 30)
+    store.ingest("CONNECTION_SYNCED", synced(ETF | {field: f"{ETF[field]:.2f}"}, wid=2), 30)
+    assert len(rows(store)) == 1
+    store.ingest("CONNECTION_SYNCED", synced(ETF | {field: "7.50"}, wid=3), 30)
+    assert rows(store)[-1][field] == 7.5 and len(rows(store)) == 2
+
+
+def test_follow_ups_run_one_at_a_time(powens):
+    # an API answer read during one follow-up must be applied before the next follow-up reads its own
+    entered, release, overlap = threading.Event(), threading.Event(), threading.Event()
+    real = powens.handle
+
+    def slow_first(request):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(10), "the test never released the first follow-up"
+        elif not release.is_set():
+            overlap.set()  # a second follow-up reached Powens while the first one was still inside
+        return real(request)
+
+    powens.client.http = httpx.Client(base_url=powens.settings.api_base, transport=httpx.MockTransport(slow_first))
+    other = TestClient(powens.app.app)
+    first = threading.Thread(target=post, args=(powens.app, "CONNECTION_SYNCED", synced(ETF, wid=1)))
+    second = threading.Thread(target=post, args=(other, "ACCOUNT_SYNCED", account_synced(ETF, wid=2)))
+    first.start()
+    try:
+        assert entered.wait(10), "the first follow-up never called Powens"
+        second.start()
+        assert not overlap.wait(1), "two follow-ups ran at the same time"
+    finally:
+        release.set()
+        first.join(10)
+        if second.ident is not None:
+            second.join(10)
+    assert not first.is_alive() and not second.is_alive()
+    assert powens.calls[:2] == ["connections/3/investments", "investments/900/history"]
+    assert "accounts/12/investments" in powens.calls[2:]
