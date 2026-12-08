@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -72,6 +74,34 @@ CREATE TABLE IF NOT EXISTS balance_history (
     disabled INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS balance_history_account ON balance_history (id_account, seq);
+-- the phone's edits (write API, #11): current value per (kind, item, field), a trace of every change,
+-- and the ids already applied (a replayed edit is a no-op)
+CREATE TABLE IF NOT EXISTS user_data_seq (seq INTEGER PRIMARY KEY AUTOINCREMENT);
+CREATE TABLE IF NOT EXISTS user_data (
+    kind TEXT NOT NULL,
+    item TEXT NOT NULL,
+    field TEXT NOT NULL,
+    value TEXT,
+    source TEXT,
+    updated_at TEXT NOT NULL,
+    seq INTEGER NOT NULL UNIQUE,
+    PRIMARY KEY (kind, item, field)
+);
+CREATE TABLE IF NOT EXISTS edit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    edit_id TEXT,
+    kind TEXT NOT NULL,
+    item TEXT NOT NULL,
+    field TEXT NOT NULL,
+    old_value TEXT,
+    new_value TEXT,
+    old_source TEXT,
+    source TEXT,
+    actor TEXT NOT NULL,
+    made_at TEXT,
+    applied_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS applied_edits (id TEXT PRIMARY KEY, digest TEXT NOT NULL, applied_at TEXT NOT NULL);
 """
 
 
@@ -184,6 +214,58 @@ class Store:
         rows = [dict(r) | {"disabled": bool(r["disabled"])} for r in got[:limit]]
         return {"rows": rows, "next": rows[-1]["seq"] if rows else after, "more": len(got) > limit, "latest": latest}
 
+    # --- the phone's edits (#11)
+
+    def apply_edits(self, edits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Apply in order; each edit has a valid "id" (checked by the caller). One result per edit."""
+        results = []
+        with self._conn() as db:
+            for e in edits:
+                digest = hashlib.sha256(json.dumps(e, sort_keys=True).encode()).hexdigest()
+                seen = db.execute("SELECT digest FROM applied_edits WHERE id = ?", (e["id"],)).fetchone()
+                if seen:
+                    if seen["digest"] == digest:
+                        results.append({"id": e["id"], "status": "duplicate"})
+                    else:
+                        results.append(
+                            {"id": e["id"], "status": "rejected", "reason": "id already used for another edit"}
+                        )
+                    continue
+                reason = _edit_error(db, e)
+                if reason:
+                    results.append({"id": e["id"], "status": "rejected", "reason": reason})
+                    continue
+                _apply_edit(db, e)
+                db.execute(
+                    "INSERT INTO applied_edits (id, digest, applied_at) VALUES (?, ?, ?)", (e["id"], digest, _now())
+                )
+                results.append({"id": e["id"], "status": "applied"})
+        return results
+
+    def user_data(self, after: int, limit: int) -> dict[str, Any]:
+        """Current values changed after `after`, oldest change first; same cursor contract as balance_history."""
+        with self._conn() as db:
+            latest = db.execute("SELECT COALESCE(MAX(seq), 0) FROM user_data").fetchone()[0]
+            got = db.execute(
+                "SELECT seq, kind, item, field, value, source, updated_at FROM user_data"
+                " WHERE seq > ? ORDER BY seq LIMIT ?",
+                (after, limit + 1),
+            ).fetchall()
+        rows = [dict(r) | {"item": json.loads(r["item"]), "value": _loads(r["value"])} for r in got[:limit]]
+        return {"rows": rows, "next": rows[-1]["seq"] if rows else after, "more": len(got) > limit, "latest": latest}
+
+    def edit_log(self) -> list[dict[str, Any]]:
+        with self._conn() as db:
+            got = db.execute(
+                "SELECT edit_id, kind, item, field, old_value, new_value, old_source, source, actor, made_at,"
+                " applied_at FROM edit_log ORDER BY id"
+            ).fetchall()
+        return [
+            dict(r)
+            | {"item": json.loads(r["item"]), "old_value": _loads(r["old_value"]), "new_value": _loads(r["new_value"])}
+            for r in got
+        ]
+
     def summary(self) -> dict[str, Any]:
         with self._conn() as db:
             totals = db.execute(
@@ -214,6 +296,90 @@ def _record_balance(db: sqlite3.Connection, acc_id: int, *, disabled: bool | Non
         "INSERT INTO balance_history (id_account, observed_at, balance, currency, type, disabled)"
         " VALUES (?, ?, ?, ?, ?, ?)",
         (acc_id, _now(), *obs),
+    )
+
+
+# --- the phone's edits (#11): kind -> field -> value check; the item must exist in the kind's table
+
+OWNERS = ("me", "partner", "joint")
+
+
+def _is_number(v: Any) -> bool:
+    return isinstance(v, int | float) and not isinstance(v, bool)
+
+
+EDITABLE: dict[str, dict[str, Any]] = {
+    "account": {
+        "owner": lambda v: v in OWNERS,
+        "share": lambda v: _is_number(v) and 0 <= v <= 100,
+    },
+}
+SQLITE_INT = range(-(2**63), 2**63)
+ITEM_EXISTS = {
+    "account": lambda db, item: (
+        isinstance(item, int)
+        and not isinstance(item, bool)
+        and item in SQLITE_INT
+        and db.execute("SELECT 1 FROM accounts WHERE id = ?", (item,)).fetchone() is not None
+    ),
+}
+
+
+def _loads(value: str | None) -> Any:
+    return None if value is None else json.loads(value)
+
+
+MADE_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})")
+MAX_CLOCK_AHEAD = timedelta(days=1)
+
+
+def _canonical(value: Any) -> Any:
+    """50.0 and 50 are the same value: stored as 50."""
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
+def _edit_error(db: sqlite3.Connection, e: dict[str, Any]) -> str | None:
+    op, kind, field = e.get("op"), e.get("kind"), e.get("field")
+    if not isinstance(op, str) or op not in ("set", "clear"):
+        return "bad op"
+    check = EDITABLE.get(kind, {}).get(field) if isinstance(kind, str) and isinstance(field, str) else None
+    if check is None:
+        return "unknown kind or field"
+    if not ITEM_EXISTS[e["kind"]](db, e.get("item")):
+        return "unknown item"
+    if e["op"] == "set" and not check(e.get("value")):
+        return "bad value"
+    made = e.get("made_at")
+    if not isinstance(made, str) or not MADE_AT_RE.fullmatch(made):
+        return "bad made_at"
+    try:
+        if datetime.fromisoformat(made) > datetime.now(UTC) + MAX_CLOCK_AHEAD:
+            return "bad made_at"
+    except ValueError:  # e.g. month 13
+        return "bad made_at"
+    return None
+
+
+def _apply_edit(db: sqlite3.Connection, e: dict[str, Any]) -> None:
+    key = (e["kind"], json.dumps(e["item"]), e["field"])
+    new_value = json.dumps(_canonical(e["value"])) if e["op"] == "set" else None
+    new_source = "iphone" if e["op"] == "set" else None
+    old = db.execute("SELECT value, source FROM user_data WHERE kind = ? AND item = ? AND field = ?", key).fetchone()
+    old_value, old_source = (old["value"], old["source"]) if old else (None, None)
+    if (old_value, old_source) == (new_value, new_source):
+        return
+    now = _now()
+    seq = db.execute("INSERT INTO user_data_seq DEFAULT VALUES").lastrowid
+    db.execute(
+        "INSERT OR REPLACE INTO user_data (kind, item, field, value, source, updated_at, seq)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (*key, new_value, new_source, now, seq),
+    )
+    db.execute(
+        "INSERT INTO edit_log"
+        " (edit_id, kind, item, field, old_value, new_value, old_source, source, actor, made_at, applied_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (e["id"], *key, old_value, new_value, old_source, new_source, "iphone", e["made_at"], now),
     )
 
 
