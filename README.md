@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/design/header-dark.png">
+  <img alt="Wealth Suite Backend: what grows slowly lasts long" src="docs/design/header-light.png">
+</picture>
+
 # Personal wealth suite: backend
 
 ![Python](https://img.shields.io/badge/Python-3.15-3776AB?logo=python&logoColor=white)
