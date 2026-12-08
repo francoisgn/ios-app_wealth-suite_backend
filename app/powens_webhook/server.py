@@ -57,20 +57,20 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             if len(body) > MAX_GUNZIP:
                 return PlainTextResponse("too large\n", status_code=413)
         path = request.url.path
-        endpoints = [path]
+        endpoints = {"path": path}
         if s.public_base_url:
-            endpoints.append(s.public_base_url + path)
-        ok = signature.verify(
+            endpoints["url"] = s.public_base_url + path
+        candidate = signature.match(
             secret=s.webhook_secret,
             method=request.method,
             endpoints=endpoints,
             date=request.headers.get("bi-signature-date"),
-            bodies=[raw] if body is raw else [raw, body],
+            bodies={"raw": raw} if body is raw else {"raw": raw, "gunzipped": body},
             signature=request.headers.get("bi-signature"),
             now=datetime.now(UTC),
             max_skew_seconds=s.max_skew_seconds,
         )
-        if not ok:
+        if candidate is None:
             log.warning("webhook %s refused: bad or missing signature", event)
             return PlainTextResponse("bad signature\n", status_code=401)
         try:
@@ -80,7 +80,13 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
         if not isinstance(payload, dict):
             return PlainTextResponse("bad json\n", status_code=400)
         new = store.ingest(event, payload, s.event_retention_days)
-        log.info("webhook %s id=%s %s", event, payload.get("id_webhook_data"), "stored" if new else "duplicate")
+        log.info(
+            "webhook %s id=%s %s signature=%s",
+            event,
+            payload.get("id_webhook_data"),
+            "stored" if new else "duplicate",
+            candidate,
+        )
         return PlainTextResponse("ok\n")
 
     def require_mtls(request: Request) -> JSONResponse | None:
