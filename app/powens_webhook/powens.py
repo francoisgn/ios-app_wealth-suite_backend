@@ -88,6 +88,40 @@ class PowensClient:
             self._check(self.http.put(f"/users/me/connections/{cid}", headers=auth))
         return ids
 
+    # --- investments (docs.powens.com: API reference "Investments", guide "Wealth and loans")
+
+    def _get(self, path: str) -> Any:
+        """GET with the user token. The error names the route and the status only: a body may carry bank data."""
+        try:
+            r = self.http.get(path, headers={"Authorization": f"Bearer {self._token()}"})
+        except httpx.HTTPError as e:
+            raise PowensError(f"Powens GET {path}: {type(e).__name__}") from None
+        if r.is_error:
+            raise PowensError(f"Powens GET {path}: {r.status_code}")
+        try:
+            return r.json()
+        except ValueError:
+            raise PowensError(f"Powens GET {path}: not JSON") from None
+
+    def investments(self, scope: str, scope_id: int) -> list[dict[str, Any]]:
+        """Every investment of one account or connection (`scope`: "accounts" or "connections")."""
+        path = f"/users/me/{scope}/{scope_id}/investments"
+        data = self._get(path)
+        found = data.get("investments") if isinstance(data, dict) else None
+        if not isinstance(found, list) or not all(isinstance(i, dict) and isinstance(i.get("id"), int) for i in found):
+            # an unreadable answer must never be taken for an empty portfolio
+            raise PowensError(f"Powens GET {path}: unexpected shape")
+        return found
+
+    def investment_unitvalues(self, investment_id: int) -> list[dict[str, Any]]:
+        """Unit values Powens kept for one investment since it first collected it (`vdate`, `unitvalue`)."""
+        path = f"/users/me/investments/{investment_id}/history"
+        data = self._get(path)
+        values = data.get("investmentvalues") if isinstance(data, dict) else None
+        if not isinstance(values, list):
+            raise PowensError(f"Powens GET {path}: unexpected shape")
+        return values
+
     @staticmethod
     def _check(r: httpx.Response) -> None:
         if r.is_error:

@@ -43,15 +43,45 @@ user, one host, no third-party hosting of bank data.
 
 | Route | Access | What |
 |---|---|---|
-| `POST /webhook/{EVENT}` | public, `BI-Signature` + `BI-Signature-Date` (±5 min) | store the event; `CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED` update the state, others are kept raw |
+| `POST /webhook/{EVENT}` | public, `BI-Signature` + `BI-Signature-Date` (±5 min) | store the event; `CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED` update the state, others are kept raw. After a new `CONNECTION_SYNCED` or `ACCOUNT_SYNCED`, once Powens is answered, the investments of that connection or account are read again from the Powens API ([Investments](#investments)) |
 | `GET /api/summary` | mTLS | net worth per currency, account count, connections and their state, last webhook |
 | `GET /api/accounts` | mTLS | accounts (balance, type, connector) |
-| `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000 |
-| `GET /api/investments` | mTLS | positions (ISIN, quantity, valuation, diff) |
+| `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000; each has `id`, `id_account`, `date`, `value`, `wording` and `type` (the Powens transaction type as received, `null` if absent; Powens may add values, keep a fallback) |
+| `GET /api/investments` | mTLS | current positions: `id`, `id_account`, `label`, `code` (ISIN), `quantity`, `unitvalue`, `valuation`, `diff`, `unitprice` (buy price of one unit), `vdate` (value date), `asset_category` (free text, `null` unless Powens provides it) and `deleted` (`true` when Powens still lists the position with a deletion date) |
+| `GET /api/investments/history?after=SEQ&limit=N` | mTLS | position observations (one per change of quantity, unitprice, unitvalue, valuation or deleted, never deleted), oldest first, same contract as `/api/balances/history` (`rows`, `next`, `more`, `latest`, `limit` 1 to 5000, default 1000, else 400). A row: `seq`, `id_investment`, `id_account`, `observed_at`, `vdate`, `code`, `label`, `quantity`, `unitprice`, `unitvalue`, `valuation`, `currency` (the account's), `asset_category`, `deleted` ([Investments](#investments)) |
+| `GET /api/investments/{id}/unitvalues` | mTLS | unit values Powens held before this backend first saw the position: `id_investment`, `backfilled` (`false` until the one-time pull succeeded) and `unitvalues` (`vdate`, `unitvalue`, oldest first). An unknown id answers an empty list, a malformed one 404 |
 | `GET /api/balances/history?after=SEQ&limit=N` | mTLS | balance observations (one per change of balance, currency, type or disabled, never deleted), oldest first, `limit` 1 to 5000 (default 1000, else 400); returns `rows`, `next` (cursor), `more` and `latest` (highest seq: a cursor above it means a restored database, pull again from 0). The app computes days, totals and changes |
 | `POST /api/webview/{connect,reconnect,manage}` | mTLS | Powens webview URL with a single-use code (`reconnect` needs `?connection_id=`) |
 | `POST /api/sync` | mTLS | asks Powens to refresh every connection (data comes back by webhook) |
 | `GET /healthz` | container only | liveness |
+
+### Investments
+
+- **History**: `investment_history` gets a row each time a position's quantity, unit price, unit value, valuation
+  or deleted flag changes; `vdate`, `code`, `label`, `asset_category` and the account's currency are copied along
+  (a change of those alone writes nothing). Rows are never deleted. At the first start of this version, each
+  position already stored gets its first row.
+- **`deleted: true`** in a history row means the position is gone: Powens gave it a deletion date, its account was
+  disabled or its connection deleted, or the full list read from the API no longer holds it. The row repeats the
+  last known values. A position that comes back gets a new row with `deleted: false`.
+- **Webhook lists are not the whole portfolio**: Powens documents `investments` in `CONNECTION_SYNCED` and
+  `ACCOUNT_SYNCED` as "the new investments that were found"
+  ([connections](https://docs.powens.com/api-reference/user-connections/connections),
+  [bank accounts](https://docs.powens.com/api-reference/products/data-aggregation/bank-accounts)), so a position
+  missing from a webhook is kept. After each new sync webhook the backend reads
+  `GET /users/me/connections/{id}/investments` or `GET /users/me/accounts/{id}/investments`
+  ([investments](https://docs.powens.com/api-reference/products/wealth-aggregation/investments)) and only a
+  position missing from that list is marked gone. Whether these lists return positions with a deletion date is
+  not documented: both cases are handled, to be confirmed on the first real delivery (#18).
+- **Unit values before the first sight**: for each live position, `GET /users/me/investments/{id}/history`
+  ([wealth guide](https://docs.powens.com/documentation/integration-guides/wealth-and-loans)) is pulled once and
+  served by `/api/investments/{id}/unitvalues`. Powens keeps these from its own first collection, often one month
+  deep, sometimes a single day. A failed pull is tried again after the next sync webhook (at most three failures
+  per pass); values after the first sight are in the history rows (`vdate`, `unitvalue`).
+- A Powens call that fails never fails the webhook: the state from the webhook is kept, the failure is logged
+  with the route and the status only.
+- `python -m powens_webhook status` prints counts (`counts`): `investments` should equal
+  `investment_history_live_positions`.
 
 ## Run your own
 
@@ -103,7 +133,8 @@ python3 -m venv .venv && .venv/bin/pip install -r app/requirements-dev.txt && .v
 pre-commit run --all-files   # what CI runs: ruff, pytest, ShellCheck, hadolint, actionlint, zizmor, gitleaks
 ```
 
-Everything is tested offline (`tests/`): signature, idempotency, state updates, mTLS header checks.
+Everything is tested offline (`tests/`): signature, idempotency, state updates, balance and investment history,
+Powens calls (mock transport), mTLS header checks.
 
 ## Security notes
 
