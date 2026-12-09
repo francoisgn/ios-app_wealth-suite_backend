@@ -135,7 +135,8 @@ def test_the_raw_payload_is_the_source_of_type_on_migration(tmp_path):
     with sqlite3.connect(path) as db:
         db.execute("DROP TABLE transaction_feed")
         db.execute(
-            "INSERT INTO transactions (id, id_account, date, value, wording, raw) VALUES (5, 11, '2026-12-01', -1, 'X', ?)",
+            "INSERT INTO transactions (id, id_account, date, value, wording, raw)"
+            " VALUES (5, 11, '2026-12-01', -1, 'X', ?)",
             (json.dumps({"id": 5, "type": "summary_card", "coming": False}),),
         )
     assert [(r["id"], r["type"]) for r in feed(Store(path))["rows"]] == [(5, "summary_card")]
