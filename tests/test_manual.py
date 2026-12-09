@@ -111,21 +111,21 @@ def test_missing_key_is_refused(store, missing):
 
 
 @pytest.mark.parametrize(
-    "mortgage",
+    ("mortgage", "reason"),
     [
-        {"rate": 101, "monthly_payment": 1250, "end_date": "2041-06-30"},
-        {"rate": -1, "monthly_payment": 1250, "end_date": "2041-06-30"},
-        {"rate": 1.35, "monthly_payment": 0, "end_date": "2041-06-30"},
-        {"rate": 1.35, "monthly_payment": 1250, "end_date": "2026-11-30"},
-        {"rate": 1.35, "monthly_payment": 1250, "end_date": "2041-13-01"},
-        {"rate": 1.35, "monthly_payment": 1250},
-        {"rate": 1.35, "monthly_payment": 1250, "end_date": "2041-06-30", "x": 1},
-        "fixed",
+        ({"rate": 101, "monthly_payment": 1250, "end_date": "2041-06-30"}, "bad value"),
+        ({"rate": -1, "monthly_payment": 1250, "end_date": "2041-06-30"}, "bad value"),
+        ({"rate": 1.35, "monthly_payment": 0, "end_date": "2041-06-30"}, "bad value"),
+        ({"rate": 1.35, "monthly_payment": 1250, "end_date": "2026-11-30"}, "bad value"),
+        ({"rate": 1.35, "monthly_payment": 1250, "end_date": "2041-13-01"}, "bad value"),
+        ({"rate": 1.35, "monthly_payment": 1250}, "missing key"),
+        ({"rate": 1.35, "monthly_payment": 1250, "end_date": "2041-06-30", "x": 1}, "unknown key"),
+        ("fixed", "bad value"),
     ],
 )
-def test_incoherent_mortgage_is_refused(store, mortgage):
+def test_incoherent_mortgage_is_refused(store, mortgage, reason):
     res = store.apply_edits([put("bad", LOAN | {"mortgage": mortgage}, item="loan-1")])
-    assert res[0]["status"] == "rejected"
+    assert res[0] == {"id": "bad", "status": "rejected", "reason": reason}
 
 
 @pytest.mark.parametrize("item", ["", "a b", "x" * 65, 7, None, ["a"]])
@@ -166,3 +166,39 @@ def test_as_of_allows_the_user_time_zone_ahead_of_utc(store):
     tomorrow, after = (today + timedelta(days=1)).isoformat(), (today + timedelta(days=2)).isoformat()
     assert store.apply_edits([put("a", HOME | {"as_of": tomorrow})])[0]["status"] == "applied"
     assert store.apply_edits([put("b", HOME | {"as_of": after})])[0]["reason"] == "bad value"
+
+
+HUGE = 10**400
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        HOME | {"value": HUGE},
+        HOME | {"share": HUGE, "owner": "joint"},
+        LOAN | {"mortgage": LOAN["mortgage"] | {"rate": HUGE}},
+        LOAN | {"mortgage": LOAN["mortgage"] | {"monthly_payment": HUGE}},
+        HOME | {"value": float("nan")},
+        HOME | {"value": float("inf")},
+        HOME | {"share": float("nan"), "owner": "joint"},
+        LOAN | {"mortgage": LOAN["mortgage"] | {"rate": float("nan")}},
+    ],
+)
+def test_huge_or_non_finite_numbers_are_refused_not_a_crash(store, data):
+    res = store.apply_edits([put("ok", HOME, item="first"), put("bad", data, item="x")])
+    assert res == [{"id": "ok", "status": "applied"}, {"id": "bad", "status": "rejected", "reason": "bad value"}]
+
+
+def test_non_finite_is_refused_even_where_no_range_applies():
+    from powens_webhook.store import _is_number
+
+    assert not _is_number(float("nan")) and not _is_number(float("inf")) and _is_number(HUGE)
+
+
+@pytest.mark.parametrize("label", [" " * 500 + "x", "​", " ​\t", "x" * 100 + " "])
+def test_label_without_visible_text_or_too_long_is_refused(store, label):
+    assert store.apply_edits([put("bad", HOME | {"label": label})])[0]["reason"] == "bad value"
+
+
+def test_label_of_100_visible_chars_is_fine(store):
+    assert store.apply_edits([put("ok", HOME | {"label": "é" * 100})])[0]["status"] == "applied"

@@ -7,6 +7,7 @@ import json
 import math
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -325,7 +326,15 @@ MAX_AMOUNT = 10**12
 
 
 def _is_number(v: Any) -> bool:
-    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+    """int of any size (range checked by the caller) or finite float; math.isfinite would overflow on a huge int."""
+    if isinstance(v, bool):
+        return False
+    return isinstance(v, int) or (isinstance(v, float) and math.isfinite(v))
+
+
+def _label_ok(v: Any) -> bool:
+    """1 to 100 characters as stored, at least one visible (not a space, control or format character)."""
+    return isinstance(v, str) and 1 <= len(v) <= 100 and any(unicodedata.category(c)[0] not in ("Z", "C") for c in v)
 
 
 def _day(v: Any) -> date | None:
@@ -376,8 +385,7 @@ def _manual_data(v: Any) -> str | None:
     as_of = _day(v["as_of"])
     if (
         v["type"] not in ("asset", "liability")
-        or not isinstance(v["label"], str)
-        or not 1 <= len(v["label"].strip()) <= 100
+        or not _label_ok(v["label"])
         or not isinstance(v["currency"], str)
         or not CURRENCY_RE.fullmatch(v["currency"])
         or not _is_number(v["value"])
