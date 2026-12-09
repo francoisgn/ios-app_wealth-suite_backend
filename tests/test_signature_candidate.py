@@ -70,11 +70,31 @@ def webhook_lines(caplog):
 def test_server_logs_the_matching_candidate_without_the_body(client, caplog):  # noqa: F811
     caplog.set_level(logging.INFO, logger="powens_webhook")
     body = json.dumps(SYNCED).encode()
-    assert client.post(PATH, content=body, headers=signed(PATH, body, endpoint=BASE + PATH)).status_code == 200
-    assert webhook_lines(caplog) == ["webhook CONNECTION_SYNCED id=42 stored signature=url/raw"]
+    assert client.post(PATH, content=body, headers=signed(PATH, body)).status_code == 200
+    assert webhook_lines(caplog) == ["webhook CONNECTION_SYNCED id=42 stored signature=path/raw"]
     caplog.clear()
-    assert client.post(PATH, content=body, headers=signed(PATH, body, endpoint=BASE + PATH)).status_code == 200
-    assert webhook_lines(caplog) == ["webhook CONNECTION_SYNCED id=42 duplicate signature=url/raw"]
+    assert client.post(PATH, content=body, headers=signed(PATH, body)).status_code == 200
+    assert webhook_lines(caplog) == ["webhook CONNECTION_SYNCED id=42 duplicate signature=path/raw"]
+
+
+@pytest.mark.parametrize("gzipped", [False, True])
+def test_full_url_form_is_refused_gzip_or_not(client, gzipped):  # noqa: F811
+    body = json.dumps(SYNCED).encode()
+    sent = gzip.compress(body) if gzipped else body
+    for signed_body in {body, sent}:
+        headers = signed(PATH, signed_body, endpoint=BASE + PATH)
+        if gzipped:
+            headers |= {"Content-Encoding": "gzip"}
+        assert client.post(PATH, content=sent, headers=headers).status_code == 401
+
+
+def test_gzip_body_signed_compressed_is_still_accepted(client, caplog):  # noqa: F811
+    # #3: no gzip delivery seen yet, both body forms stay accepted until one is
+    caplog.set_level(logging.INFO, logger="powens_webhook")
+    sent = gzip.compress(json.dumps(SYNCED).encode())
+    headers = signed(PATH, sent) | {"Content-Encoding": "gzip"}
+    assert client.post(PATH, content=sent, headers=headers).status_code == 200
+    assert webhook_lines(caplog) == ["webhook CONNECTION_SYNCED id=42 stored signature=path/raw"]
 
 
 def test_server_logs_gunzipped_candidate(client, caplog):  # noqa: F811

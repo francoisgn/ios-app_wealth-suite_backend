@@ -117,8 +117,9 @@ Everything is tested offline (`tests/`): signature, idempotency, state updates, 
 ## Security notes
 
 - The signed string is `METHOD.endpoint.date.body`. The Powens docs do not say whether `endpoint` is the path or
-  the full URL, nor whether a gzip body is signed compressed: all candidates are accepted, compared in constant
-  time. To be pinned on the first real delivery (#3).
+  the full URL: the real deliveries sign the **path**, the only form accepted (#3). Whether a gzip body is signed
+  compressed is not known yet (no gzip delivery seen): both forms are accepted, compared in constant time, and each
+  accepted delivery logs which one matched.
 - The app port is never published. Caddy strips any incoming `X-Mtls-Subject` and sets it only for a verified
   client certificate; the app refuses `/api` without it.
 - Lost phone: delete the CA key from the keychain, `mtls/make-ca.sh`, reissue the other devices, redeploy.
