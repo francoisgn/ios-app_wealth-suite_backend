@@ -184,6 +184,9 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
     async def api_investments(request: Request) -> JSONResponse:
         return require_mtls(request) or JSONResponse({"investments": store.investments()})
 
+    async def api_pockets(request: Request) -> JSONResponse:
+        return require_mtls(request) or JSONResponse({"pockets": store.pockets()})
+
     async def api_webview(request: Request) -> JSONResponse:
         if denied := require_mtls(request):
             return denied
@@ -223,6 +226,7 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             Route("/api/edits", api_edits, methods=["POST"]),
             Route("/api/user-data", api_user_data),
             Route("/api/user-data/history", api_user_data_history),
+            Route("/api/pockets", api_pockets),
             Route("/api/webview/{flow}", api_webview, methods=["POST"]),
             Route("/api/sync", api_sync, methods=["POST"]),
             Route("/healthz", healthz),

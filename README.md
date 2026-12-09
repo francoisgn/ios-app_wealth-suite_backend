@@ -50,11 +50,12 @@ user, one host, no third-party hosting of bank data.
 |---|---|---|
 | `POST /webhook/{EVENT}` | public, `BI-Signature` + `BI-Signature-Date` (±5 min) | store the event; `CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED` update the state, others are kept raw |
 | `GET /api/summary` | mTLS | net worth per currency, account count, connections and their state, last webhook |
-| `GET /api/accounts` | mTLS | accounts (balance, type, connector); an account Powens marks `deleted` (no longer found at the bank) is reported `disabled` and leaves the net worth and `/api/investments`, its transactions stay; `display` is the Powens flag as sent (true, false or null: hidden in the Powens webview), the app decides, the totals ignore it |
+| `GET /api/accounts` | mTLS | accounts (balance, type, connector); an account Powens marks `deleted` (no longer found at the bank) is reported `disabled` and leaves the net worth and `/api/investments`, its transactions stay; `display` is the Powens flag as sent (true, false or null: hidden in the Powens webview), the app decides, the totals ignore it; `loan` is `null`, or for a loan account the Powens loan details ([Loans and pockets](#loans-and-pockets)) |
 | `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000 |
 | `GET /api/transactions/feed?after=SEQ&limit=N` | mTLS | every insert, change or delete of a transaction, oldest first: one row per transaction id at its last change (`seq`, `id`, `id_account`, `date`, `value`, `wording`, `type`, `coming`, `deleted`); `type` is the Powens TransactionType or null (e.g. `summary_card`, the monthly debit of a deferred card; unknown values passed through), `coming` is true while not yet posted; a deleted one (account or connection gone, or the transaction removed from the bank) comes back with `deleted: true` and no date, value, wording or type; an identical re-send by Powens moves nothing; same cursor contract as `/api/balances/history` (the phone keeps its copy of the transactions from it) |
 | `GET /api/investments` | mTLS | positions (ISIN, quantity, valuation, diff) |
 | `GET /api/balances/history?after=SEQ&limit=N` | mTLS | balance observations (one per change of balance, currency, type or disabled, never deleted), oldest first, `limit` 1 to 5000 (default 1000, else 400); returns `rows`, `next` (cursor), `more` and `latest` (highest seq: a cursor above it means a restored database, pull again from 0). The app computes days, totals and changes |
+| `GET /api/pockets` | mTLS | employee-savings pockets (`id`, `id_investment`, `id_account`, `label`, `quantity`, `value`, `condition`, `availability_date`) of the accounts in the totals ([Loans and pockets](#loans-and-pockets)) |
 | `POST /api/edits` | mTLS | the phone's edits, replayed from its offline queue: `{"edits": [{id, kind, item, field, op: set\|clear, value, made_at}]}`, at most 500 and 1 MiB; one result per edit (`applied`, `duplicate` on replay, `rejected` with a reason, also when an id comes back with other content), applied in order; a `set` pins the field (source `iphone`), `clear` unpins it; every change traced. Editable, each written whole so it is never incoherent: `account.assignment` `{owner, share}` (`me` 100, `partner` 0, `joint` strictly between), `rule.data` (an owner rule, below) and `manual.data` (an asset or liability the banks do not see, item = a client id: `{type, label, currency, value, owner, share, as_of, mortgage?: {rate, monthly_payment, end_date}}`); `as_of` and `made_at` may be up to one day ahead of UTC (a user east of UTC just after midnight) |
 | `GET /api/user-data?after=SEQ&limit=N` | mTLS | current values of the edited fields and of the account assignments made by a rule (source `rule`), changed after the cursor; same contract as `/api/balances/history` (the app's offline queue: [ios-app_wealth-suite#18](https://github.com/francoisgn/ios-app_wealth-suite/issues/18)) |
 | `GET /api/user-data/history?after=SEQ&limit=N` | mTLS | every change of every edited field (value, actor, `made_at`), oldest first: the phone builds value histories (manual items) from it; same cursor contract |
@@ -128,6 +129,30 @@ The server certificate is read from `certs/fullchain.pem` and `certs/privkey.pem
 it with your own ACME client (DNS-01 works behind a home router). Until then `deploy.sh` installs a 30-day
 self-signed placeholder. Caddy never runs ACME itself.
 
+### Loans and pockets
+
+Both come from what the sync webhooks already carry: the backend makes no extra call to Powens for them.
+
+- **`loan`** in `/api/accounts`: the *Loan* object of the Powens
+  [BankAccount](https://docs.powens.com/api-reference/products/data-aggregation/bank-accounts) ("For `loan`
+  accounts, the loan details"), with every documented field as sent, `null` when Powens did not send it:
+  `total_amount`, `available_amount`, `used_amount`, `subscription_date`, `maturity_date`, `start_repayment_date`,
+  `deferred`, `next_payment_amount`, `next_payment_date`, `rate`, `nb_payments_left`, `nb_payments_done`,
+  `nb_payments_total`, `last_payment_amount`, `last_payment_date`, `account_label`, `insurance_label`,
+  `insurance_amount`, `insurance_rate` (between 0 and 1), `duration` (months), `type` (`mortgage`,
+  `consumercredit`, `revolvingcredit` or `loan`). An account without a loan object has `"loan": null`. The
+  amortisation schedule is not served (#25).
+- **`/api/pockets`**: `{"pockets": [...]}`, ordered by account, position and id. The fields are those of the Powens
+  [Pocket](https://docs.powens.com/api-reference/products/wealth-aggregation/pockets) object; `condition` is
+  `unknown`, `date`, `acquired`, `available` or `retirement`, served as sent (Powens may add values: keep a
+  fallback), `availability_date` is a date or `null`. Pockets arrive in `investments[].pockets` of the sync
+  webhooks, documented as "the new pockets that were found": a pocket is kept until Powens sends it with a
+  `deleted` date, its account is disabled or its connection is deleted. A pocket that vanishes at the bank without
+  such a message stays listed (reading the full list from the Powens API is left to #25). Pockets of an account
+  out of the totals (`disabled`) are not listed. Pockets dropped with a disabled account come back only when Powens sends them again; those of a position the
+  account no longer holds go with it. After an upgrade, the first start fills the list from the latest stored payload
+  of each position only.
+
 ### Migrating an existing install
 
 From an install made before the `wealth-suite` names (other compose project, stack directory or keychain service):
@@ -143,7 +168,7 @@ python3 -m venv .venv && .venv/bin/pip install -r app/requirements-dev.txt && .v
 pre-commit run --all-files   # what CI runs: ruff, pytest, ShellCheck, hadolint, actionlint, zizmor, gitleaks
 ```
 
-Everything is tested offline (`tests/`): signature, idempotency, state updates, mTLS header checks.
+Everything is tested offline (`tests/`): signature, idempotency, state updates, loans and pockets, mTLS header checks.
 
 ## Security notes
 
