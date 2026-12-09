@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -254,6 +255,22 @@ class Store:
         rows = [dict(r) | {"item": json.loads(r["item"]), "value": _loads(r["value"])} for r in got[:limit]]
         return {"rows": rows, "next": rows[-1]["seq"] if rows else after, "more": len(got) > limit, "latest": latest}
 
+    def user_data_history(self, after: int, limit: int) -> dict[str, Any]:
+        """Every change of every edited field (the trace), oldest first; same cursor contract."""
+        with self._conn() as db:
+            latest = db.execute("SELECT COALESCE(MAX(id), 0) FROM edit_log").fetchone()[0]
+            got = db.execute(
+                "SELECT id AS seq, kind, item, field, new_value, actor, made_at, applied_at FROM edit_log"
+                " WHERE id > ? ORDER BY id LIMIT ?",
+                (after, limit + 1),
+            ).fetchall()
+        rows = []
+        for r in got[:limit]:
+            row = dict(r) | {"item": json.loads(r["item"]), "value": _loads(r["new_value"])}
+            del row["new_value"]
+            rows.append(row)
+        return {"rows": rows, "next": rows[-1]["seq"] if rows else after, "more": len(got) > limit, "latest": latest}
+
     def edit_log(self) -> list[dict[str, Any]]:
         with self._conn() as db:
             got = db.execute(
@@ -302,17 +319,98 @@ def _record_balance(db: sqlite3.Connection, acc_id: int, *, disabled: bool | Non
 # --- the phone's edits (#11): kind -> field -> value check; the item must exist in the kind's table
 
 OWNERS = ("me", "partner", "joint")
+ITEM_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+CURRENCY_RE = re.compile(r"[A-Z]{3}")
+MAX_AMOUNT = 10**12
 
 
 def _is_number(v: Any) -> bool:
-    return isinstance(v, int | float) and not isinstance(v, bool)
+    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
 
 
+def _day(v: Any) -> date | None:
+    if not isinstance(v, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        return None
+    try:
+        return date.fromisoformat(v)
+    except ValueError:
+        return None
+
+
+def _keys_error(v: Any, required: set[str], optional: frozenset[str] = frozenset()) -> str | None:
+    if not isinstance(v, dict):
+        return "bad value"
+    if set(v) - required - optional:
+        return "unknown key"
+    if required - set(v):
+        return "missing key"
+    return None
+
+
+def _assignment_error(v: dict[str, Any]) -> str | None:
+    """Owner and share together (#4, rule 2): me -> 100, partner -> 0, joint -> strictly between."""
+    owner, share = v["owner"], v["share"]
+    if owner not in OWNERS or not _is_number(share) or not 0 <= share <= 100:
+        return "bad value"
+    if (
+        (owner == "me" and share != 100)
+        or (owner == "partner" and share != 0)
+        or (owner == "joint" and not 0 < share < 100)
+    ):
+        return "share does not match owner"
+    return None
+
+
+def _account_assignment(v: Any) -> str | None:
+    return _keys_error(v, {"owner", "share"}) or _assignment_error(v)
+
+
+MANUAL_KEYS = {"type", "label", "currency", "value", "owner", "share", "as_of"}
+MORTGAGE_KEYS = {"rate", "monthly_payment", "end_date"}
+
+
+def _manual_data(v: Any) -> str | None:
+    """A manual item, always whole (#9)."""
+    if err := _keys_error(v, MANUAL_KEYS, frozenset({"mortgage"})):
+        return err
+    as_of = _day(v["as_of"])
+    if (
+        v["type"] not in ("asset", "liability")
+        or not isinstance(v["label"], str)
+        or not 1 <= len(v["label"].strip()) <= 100
+        or not isinstance(v["currency"], str)
+        or not CURRENCY_RE.fullmatch(v["currency"])
+        or not _is_number(v["value"])
+        or not 0 <= v["value"] <= MAX_AMOUNT
+        or as_of is None
+        or as_of > datetime.now(UTC).date() + MAX_CLOCK_AHEAD
+    ):
+        return "bad value"
+    if err := _assignment_error(v):
+        return err
+    if "mortgage" in v:
+        if v["type"] != "liability":
+            return "mortgage only on a liability"
+        m = v["mortgage"]
+        if err := _keys_error(m, MORTGAGE_KEYS):
+            return err
+        end = _day(m["end_date"])
+        if (
+            not _is_number(m["rate"])
+            or not 0 <= m["rate"] <= 100
+            or not _is_number(m["monthly_payment"])
+            or not 0 < m["monthly_payment"] <= MAX_AMOUNT
+            or end is None
+            or end <= as_of
+        ):
+            return "bad value"
+    return None
+
+
+# kind -> field -> check (None when the value is valid, else the reason); written whole, so never incoherent
 EDITABLE: dict[str, dict[str, Any]] = {
-    "account": {
-        "owner": lambda v: v in OWNERS,
-        "share": lambda v: _is_number(v) and 0 <= v <= 100,
-    },
+    "account": {"assignment": _account_assignment},
+    "manual": {"data": _manual_data},
 }
 SQLITE_INT = range(-(2**63), 2**63)
 ITEM_EXISTS = {
@@ -322,6 +420,8 @@ ITEM_EXISTS = {
         and item in SQLITE_INT
         and db.execute("SELECT 1 FROM accounts WHERE id = ?", (item,)).fetchone() is not None
     ),
+    # created by the phone: any well-formed client id
+    "manual": lambda db, item: isinstance(item, str) and ITEM_ID_RE.fullmatch(item) is not None,
 }
 
 
@@ -334,7 +434,9 @@ MAX_CLOCK_AHEAD = timedelta(days=1)
 
 
 def _canonical(value: Any) -> Any:
-    """50.0 and 50 are the same value: stored as 50."""
+    """50.0 and 50 are the same value: stored as 50, at any depth."""
+    if isinstance(value, dict):
+        return {k: _canonical(v) for k, v in value.items()}
     return int(value) if isinstance(value, float) and value.is_integer() else value
 
 
@@ -347,8 +449,8 @@ def _edit_error(db: sqlite3.Connection, e: dict[str, Any]) -> str | None:
         return "unknown kind or field"
     if not ITEM_EXISTS[e["kind"]](db, e.get("item")):
         return "unknown item"
-    if e["op"] == "set" and not check(e.get("value")):
-        return "bad value"
+    if e["op"] == "set" and (err := check(e.get("value"))):
+        return err
     made = e.get("made_at")
     if not isinstance(made, str) or not MADE_AT_RE.fullmatch(made):
         return "bad made_at"

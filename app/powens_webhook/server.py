@@ -168,6 +168,14 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             return JSONResponse({"error": "after must be 0 or more, limit 1 to 5000"}, status_code=400)
         return JSONResponse(store.user_data(*cursor))
 
+    async def api_user_data_history(request: Request) -> JSONResponse:
+        if denied := require_mtls(request):
+            return denied
+        cursor = _cursor(request)
+        if cursor is None:
+            return JSONResponse({"error": "after must be 0 or more, limit 1 to 5000"}, status_code=400)
+        return JSONResponse(store.user_data_history(*cursor))
+
     async def api_investments(request: Request) -> JSONResponse:
         return require_mtls(request) or JSONResponse({"investments": store.investments()})
 
@@ -208,6 +216,7 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             Route("/api/balances/history", api_balance_history),
             Route("/api/edits", api_edits, methods=["POST"]),
             Route("/api/user-data", api_user_data),
+            Route("/api/user-data/history", api_user_data_history),
             Route("/api/webview/{flow}", api_webview, methods=["POST"]),
             Route("/api/sync", api_sync, methods=["POST"]),
             Route("/healthz", healthz),
