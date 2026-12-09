@@ -45,6 +45,8 @@ def test_new_transactions_enter_the_feed_in_order(store):
         "date": "2026-12-01",
         "value": -12.3,
         "wording": "BOULANGERIE",
+        "type": None,
+        "coming": False,
         "deleted": False,
     }
     assert page["next"] == 2 and page["more"] is False and page["latest"] == 2
@@ -98,6 +100,8 @@ def test_deleted_transactions_come_back_as_tombstones(store, event, payload):
         "date": None,
         "value": None,
         "wording": None,
+        "type": None,
+        "coming": False,
         "deleted": True,
     }
     assert feed(store, after=2)["rows"] == page["rows"]
