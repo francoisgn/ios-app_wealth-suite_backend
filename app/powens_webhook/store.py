@@ -207,6 +207,8 @@ class Store:
         with self._conn() as db:
             rows = db.execute(
                 "SELECT id, id_account, label, code, quantity, unitvalue, valuation, diff FROM investments"
+                # positions of an account out of the totals (disabled, or deleted at the bank: #35) are not listed
+                " WHERE id_account NOT IN (SELECT id FROM accounts WHERE disabled = 1)"
                 " ORDER BY valuation DESC"
             ).fetchall()
         return [dict(r) for r in rows]

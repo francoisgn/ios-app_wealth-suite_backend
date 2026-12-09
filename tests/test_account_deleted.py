@@ -52,6 +52,27 @@ def test_account_found_again_counts_again(store):
     assert [r["disabled"] for r in rows(store) if r["id_account"] == 11] == [False, True, False]
 
 
-def test_disabled_still_wins_when_deleted_is_null(store):
-    store.ingest("CONNECTION_SYNCED", synced(wid=1, disabled=True, deleted=None), 30)
-    assert all(a["id"] != 11 or a["disabled"] for a in store.accounts())
+@pytest.mark.parametrize("value", [None, False, ""])
+def test_empty_deleted_keeps_the_account_counted(store, value):
+    store.ingest("CONNECTION_SYNCED", synced(wid=1), 30)
+    first = store.summary()
+    store.ingest("CONNECTION_SYNCED", synced(wid=2, deleted=value), 30)
+    assert store.summary() == first | {"last_webhook_at": store.summary()["last_webhook_at"]}
+    assert [r["disabled"] for r in rows(store) if r["id_account"] == 11] == [False]
+
+
+def _investment_accounts(store):
+    return {i["id_account"] for i in store.investments()}
+
+
+def test_positions_of_a_deleted_account_leave_the_investments(store):
+    store.ingest("CONNECTION_SYNCED", synced(wid=1), 30)
+    accounts = _investment_accounts(store)
+    assert accounts, "the fixture must carry positions"
+    acc = next(iter(accounts))
+    payload = synced(wid=2)
+    for a in payload["connection"]["accounts"]:
+        if a["id"] == acc:
+            a["deleted"] = DELETED_AT
+    store.ingest("CONNECTION_SYNCED", payload, 30)
+    assert acc not in _investment_accounts(store)
