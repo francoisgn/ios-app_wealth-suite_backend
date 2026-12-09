@@ -686,6 +686,7 @@ def _upsert_account(db: sqlite3.Connection, acc: dict[str, Any]) -> None:
                     json.dumps(inv),
                 ),
             )
+        extras.drop_orphan_pockets(db, acc["id"], [inv["id"] for inv in acc["investments"]])
 
 
 def _delete_connection(db: sqlite3.Connection, conn_id: int) -> None:

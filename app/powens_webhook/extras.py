@@ -133,6 +133,15 @@ def drop_pockets(db: sqlite3.Connection, acc_id: int) -> None:
     db.execute("DELETE FROM pockets WHERE id_account = ?", (acc_id,))
 
 
+def drop_orphan_pockets(db: sqlite3.Connection, acc_id: int, investment_ids: list[int]) -> None:
+    """The account's positions were replaced: pockets of a position no longer in the list go."""
+    marks = ",".join("?" * len(investment_ids))
+    db.execute(
+        f"DELETE FROM pockets WHERE id_account = ? AND id_investment NOT IN ({marks})",  # noqa: S608 (placeholders only)
+        (acc_id, *investment_ids),
+    )
+
+
 def pockets(db: sqlite3.Connection) -> list[dict[str, Any]]:
     """Pockets of the accounts in the totals, by account, position and id."""
     rows = db.execute(

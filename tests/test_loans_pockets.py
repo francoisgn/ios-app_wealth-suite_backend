@@ -170,6 +170,14 @@ def test_the_webhook_list_is_only_the_new_pockets_so_an_absent_one_stays(store):
     assert [(p["id"], p["value"]) for p in store.pockets()] == [(5000, 1500.75), (5001, 2)]
 
 
+def test_pockets_of_a_position_the_account_no_longer_holds_go(store):
+    store.ingest("ACCOUNT_SYNCED", savings(1, [pocket(7, id_investment=100)]), 30)
+    other = savings(2, None)
+    other["investments"] = [{"id": 101, "id_account": 13, "label": "Autre", "valuation": 10}]
+    store.ingest("ACCOUNT_SYNCED", other, 30)
+    assert store.pockets() == []
+
+
 def test_a_pocket_powens_dates_deleted_leaves(store):
     store.ingest("ACCOUNT_SYNCED", savings(1, [pocket(), pocket(5001)]), 30)
     store.ingest("ACCOUNT_SYNCED", savings(2, [pocket(deleted="2026-12-07")]), 30)

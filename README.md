@@ -119,7 +119,9 @@ Both come from what the sync webhooks already carry: the backend makes no extra 
   webhooks, documented as "the new pockets that were found": a pocket is kept until Powens sends it with a
   `deleted` date, its account is disabled or its connection is deleted. A pocket that vanishes at the bank without
   such a message stays listed (reading the full list from the Powens API is left to #25). Pockets of an account
-  out of the totals (`disabled`) are not listed.
+  out of the totals (`disabled`) are not listed. Pockets dropped with a disabled account come back only when Powens sends them again; those of a position the
+  account no longer holds go with it. After an upgrade, the first start fills the list from the latest stored payload
+  of each position only.
 
 ### Migrating an existing install
 
