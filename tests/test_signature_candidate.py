@@ -81,7 +81,7 @@ def test_server_logs_the_matching_candidate_without_the_body(client, caplog):  #
 def test_full_url_form_is_refused_gzip_or_not(client, gzipped):  # noqa: F811
     body = json.dumps(SYNCED).encode()
     sent = gzip.compress(body) if gzipped else body
-    for signed_body in {body, sent}:
+    for signed_body in (body, sent):
         headers = signed(PATH, signed_body, endpoint=BASE + PATH)
         if gzipped:
             headers |= {"Content-Encoding": "gzip"}

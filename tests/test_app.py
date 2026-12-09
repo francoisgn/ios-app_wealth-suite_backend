@@ -51,7 +51,7 @@ SYNCED = {
 def settings(tmp_path, **over):
     env = {
         "DATA_DIR": str(tmp_path),
-        "PUBLIC_BASE_URL": BASE,
+        "PUBLIC_BASE_URL": BASE,  # read by nothing since #3; kept set: an old env must not re-enable the URL form
         "POWENS_DOMAIN": "demo-sandbox",
         "POWENS_CLIENT_ID": "cid",
         "POWENS_CLIENT_SECRET": "csecret",
