@@ -14,6 +14,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from . import extras
+
 SCHEMA = """
 PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS events (
@@ -147,6 +149,7 @@ class Store:
                 db.execute("ALTER TABLE transaction_feed ADD COLUMN coming INTEGER NOT NULL DEFAULT 0")
             reissue = bool(had_feed) and db.execute("PRAGMA user_version").fetchone()[0] < 1
             db.executescript(SCHEMA)
+            extras.migrate(db)
             # accounts stored by a version without history: their current state is the first observation
             for (acc_id,) in db.execute(
                 "SELECT id FROM accounts WHERE id NOT IN (SELECT id_account FROM balance_history) ORDER BY id"
@@ -209,8 +212,13 @@ class Store:
             raw = _loads(row.pop("raw"))
             # Powens `display` (#38): exposed as sent, a boolean or null; it does not change the totals
             shown = raw.get("display") if isinstance(raw, dict) else None
-            out.append(row | {"display": shown if isinstance(shown, bool) else None})
+            out.append(row | {"display": shown if isinstance(shown, bool) else None, "loan": extras.loan(raw)})
         return out
+
+    def pockets(self) -> list[dict[str, Any]]:
+        """Employee-savings pockets of the accounts in the totals (#25)."""
+        with self._conn() as db:
+            return extras.pockets(db)
 
     def transactions(self, since: str | None, account: int | None, limit: int) -> list[dict[str, Any]]:
         sql = "SELECT id, id_account, date, value, wording FROM transactions WHERE 1 = 1"
@@ -640,6 +648,7 @@ def _upsert_account(db: sqlite3.Connection, acc: dict[str, Any]) -> None:
         ),
     )
     _record_balance(db, acc["id"])
+    extras.put_pockets(db, acc)
     for tr in acc.get("transactions") or []:
         if tr.get("deleted"):
             # removed from the bank (Powens "Bank transactions" › Transaction: `deleted` DateTime or null)
@@ -685,6 +694,7 @@ def _delete_connection(db: sqlite3.Connection, conn_id: int) -> None:
         _delete_transactions(db, acc_id)
         db.execute("DELETE FROM investments WHERE id_account = ?", (acc_id,))
         _record_balance(db, acc_id, disabled=True)
+        extras.drop_pockets(db, acc_id)
     db.execute("DELETE FROM accounts WHERE id_connection = ?", (conn_id,))
     db.execute("DELETE FROM connections WHERE id = ?", (conn_id,))
 
@@ -718,6 +728,7 @@ def _on_account_disabled(db: sqlite3.Connection, payload: dict[str, Any]) -> Non
         db.execute("DELETE FROM investments WHERE id_account = ?", (payload["id"],))
         db.execute("UPDATE accounts SET disabled = 1 WHERE id = ?", (payload["id"],))
         _record_balance(db, payload["id"])
+        extras.drop_pockets(db, payload["id"])
 
 
 _HANDLERS = {
