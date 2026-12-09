@@ -188,3 +188,26 @@ def test_a_revived_transaction_without_date_value_or_wording_still_comes_back(st
     store.ingest("ACCOUNT_DISABLED", {"id_webhook_data": 2, "id": 11}, 30)
     store.ingest("CONNECTION_SYNCED", synced(3, blank), 30)
     assert ids(feed(store)) == [(200, False)]
+
+
+def test_a_transaction_moving_to_another_account_moves_in_the_feed(store):
+    store.ingest("CONNECTION_SYNCED", synced(1), 30)
+    store.ingest(
+        "ACCOUNT_SYNCED",
+        {
+            "id_webhook_data": 2,
+            "id": 20,
+            "transactions": [{"id": 100, "date": "2026-12-01", "value": -12.3, "wording": "BOULANGERIE"}],
+        },
+        30,
+    )
+    page = feed(store)
+    assert [(r["id"], r["id_account"]) for r in page["rows"]] == [(101, 11), (100, 20)]
+
+
+def test_ids_deleted_then_reappearing_under_another_account_come_back_live(store):
+    store.ingest("CONNECTION_SYNCED", synced(1), 30)
+    store.ingest("CONNECTION_DELETED", {"id_webhook_data": 2, "connection": {"id": 3}}, 30)
+    store.ingest("CONNECTION_SYNCED", synced(3, id=21), 30)
+    page = feed(store)
+    assert [(r["id"], r["id_account"], r["deleted"]) for r in page["rows"]] == [(100, 21, False), (101, 21, False)]
