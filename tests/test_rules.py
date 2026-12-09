@@ -10,7 +10,7 @@ import sqlite3
 import pytest
 from starlette.testclient import TestClient
 from test_app import MTLS, SYNCED, post_synced, settings
-from test_edits import MADE, assign, current, edit
+from test_edits import assign, current, edit
 
 from powens_webhook.server import create_app
 from powens_webhook.store import Store
