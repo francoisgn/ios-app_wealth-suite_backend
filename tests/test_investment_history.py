@@ -66,6 +66,11 @@ def rows(store, after=0):
     return store.investment_history(after, 5000)["rows"]
 
 
+def state(store):
+    """The current positions as (id, deleted), by id."""
+    return sorted((i["id"], i["deleted"]) for i in store.investments())
+
+
 def brief(store):
     return [(r["id_investment"], r["valuation"], r["deleted"]) for r in rows(store)]
 
@@ -156,27 +161,35 @@ def test_account_disabled_appends_deleted_rows_once(store):
     store.ingest("ACCOUNT_DISABLED", {"id_webhook_data": 2, "id": 12}, 30)
     store.ingest("ACCOUNT_DISABLED", {"id_webhook_data": 3, "id": 12}, 30)
     assert brief(store)[2:] == [(900, 4500.0, True), (901, 500.0, True)]
-    assert store.investments() == []
+    # operator decision 2026-12-08: a position that left stays in the current state, flagged, never live
+    assert state(store) == [(900, True), (901, True)]
+    assert store.counts()["investment_history_live_positions"] == 0
 
 
 def test_connection_deleted_keeps_history_and_a_reappearing_position_continues_it(store):
     store.ingest("CONNECTION_SYNCED", synced(ETF, wid=1), 30)
     store.ingest("CONNECTION_DELETED", {"id_webhook_data": 2, "connection": {"id": 3}}, 30)
+    assert state(store) == [(900, True)]
     store.ingest("CONNECTION_SYNCED", synced(ETF, wid=3), 30)
     assert brief(store) == [(900, 4500.0, False), (900, 4500.0, True), (900, 4500.0, False)]
     assert rows(store)[1]["currency"] == "EUR"
+    assert state(store) == [(900, False)] and store.investments()[0]["deleted_at"] is None
 
 
 # --- full list from the API (GET .../investments): absence means gone
 
 
-def test_replace_marks_absent_positions_deleted_and_drops_them_from_the_state(store):
+def test_replace_marks_absent_positions_deleted_and_keeps_them_flagged_in_the_state(store):
     store.ingest("CONNECTION_SYNCED", synced(ETF, FUND, wid=1), 30)
     store.replace_investments([ETF | {"valuation": 4600.0}], account=12)
     assert brief(store)[2:] == [(900, 4600.0, False), (901, 500.0, True)]
-    assert [i["id"] for i in store.investments()] == [900]
+    assert state(store) == [(900, False), (901, True)]
+    gone = next(i for i in store.investments() if i["id"] == 901)
+    assert gone["deleted_at"] == rows(store)[-1]["observed_at"] and gone["valuation"] == 500.0
     store.replace_investments([ETF | {"valuation": 4600.0}], account=12)
-    assert len(rows(store)) == 4
+    assert len(rows(store)) == 4 and state(store) == [(900, False), (901, True)]
+    store.replace_investments([ETF | {"valuation": 4600.0}, FUND], account=12)  # it comes back
+    assert state(store) == [(900, False), (901, False)] and brief(store)[-1] == (901, 500.0, False)
 
 
 def test_replace_by_connection_covers_its_enabled_accounts_only(store):
@@ -187,7 +200,7 @@ def test_replace_by_connection_covers_its_enabled_accounts_only(store):
     store.ingest("CONNECTION_SYNCED", {"id_webhook_data": 2, "connection": other}, 30)
     store.replace_investments([], connection=3)
     assert brief(store)[3:] == [(901, 500.0, True), (900, 4500.0, True)]
-    assert [i["id"] for i in store.investments()] == [950]
+    assert state(store) == [(900, True), (901, True), (950, False)]
 
 
 def test_replace_ignores_positions_of_accounts_outside_its_scope(store):
@@ -306,6 +319,7 @@ def test_api_exposes_the_new_fields(client):
         "type": "card"
     }
     inv = client.get("/api/investments", headers=MTLS).json()["investments"]
+    seen = client.get("/api/investments/history", headers=MTLS).json()
     assert inv == [
         {
             "id": 900,
@@ -320,6 +334,7 @@ def test_api_exposes_the_new_fields(client):
             "unitprice": 400.0,
             "vdate": "2026-12-04",
             "deleted": False,
+            "deleted_at": None,
         },
         {
             "id": 901,
@@ -334,6 +349,7 @@ def test_api_exposes_the_new_fields(client):
             "unitprice": 1.0,
             "vdate": "2026-12-01",
             "deleted": True,
+            "deleted_at": seen["rows"][1]["observed_at"],
         },
     ]
 
@@ -346,6 +362,7 @@ def test_api_serves_positions_stored_before_the_new_fields(tmp_path):
     c = TestClient(create_app(settings(tmp_path)))
     inv = c.get("/api/investments", headers=MTLS).json()["investments"][0]
     assert (inv["asset_category"], inv["unitprice"], inv["vdate"], inv["deleted"]) == (None, None, None, False)
+    assert inv["deleted_at"] is None
     assert c.get("/api/transactions", headers=MTLS).json()["transactions"][0]["type"] is None
     assert [r["id_investment"] for r in c.get("/api/investments/history", headers=MTLS).json()["rows"]] == [1]
 
@@ -423,7 +440,8 @@ def test_a_position_missing_from_the_api_list_is_marked_deleted(powens):
         (901, 500.0, True),
     ]
     inv = powens.app.get("/api/investments", headers=MTLS).json()["investments"]
-    assert [(i["id"], i["valuation"]) for i in inv] == [(900, 4700.0)]
+    assert [(i["id"], i["valuation"], i["deleted"]) for i in inv] == [(900, 4700.0, False), (901, 500.0, True)]
+    assert inv[1]["deleted_at"] == powens.history()[-1]["observed_at"]
 
 
 def test_a_position_only_known_from_the_api_list_is_recorded_and_backfilled(powens):
@@ -473,7 +491,18 @@ def test_a_failed_refresh_keeps_the_webhook_state_and_still_backfills(powens, ca
     assert "connections/3/investments: 500" in caplog.text and "LEAK" not in caplog.text
 
 
-@pytest.mark.parametrize("answer", [{"investments": None}, {"unexpected": 1}, [1], {"investments": [{"no": "id"}]}])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"investments": None},
+        {"unexpected": 1},
+        [1],
+        {"investments": [{"no": "id"}]},
+        {"investments": [ETF | {"id": True}]},  # a JSON true is not an id (Python: True == 1)
+        {"investments": [ETF | {"id": "900"}]},
+        {"investments": [ETF, "not an object"]},
+    ],
+)
 def test_an_unreadable_list_is_a_failure_not_an_empty_portfolio(powens, answer):
     post(powens.app, "CONNECTION_SYNCED", synced(ETF, FUND, wid=1))
     powens.portfolio = None
@@ -538,7 +567,7 @@ def test_counts_for_the_status_command(store):
     store.replace_investments([ETF], account=12)
     store.ingest("ACCOUNT_SYNCED", account_synced(ETF | {"id": 902, "deleted": "2026-12-06 08:00:00"}, wid=3), 30)
     assert store.counts() == {
-        "investments": 1,
+        "investments": 3,
         "investment_history_rows": 6,
         "investment_history_positions": 3,
         "investment_history_live_positions": 1,
@@ -713,3 +742,96 @@ def test_follow_ups_run_one_at_a_time(powens):
     assert not first.is_alive() and not second.is_alive()
     assert powens.calls[:2] == ["connections/3/investments", "investments/900/history"]
     assert "accounts/12/investments" in powens.calls[2:]
+
+
+# --- review round 2
+
+
+def test_a_powens_dated_position_is_served_deleted_with_the_time_it_was_seen(store):
+    store.ingest("CONNECTION_SYNCED", synced(ETF, wid=1), 30)
+    assert store.investments()[0]["deleted_at"] is None
+    store.ingest("CONNECTION_SYNCED", synced(ETF | {"deleted": "2026-12-06 08:00:00"}, wid=2), 30)
+    inv = store.investments()[0]
+    assert (inv["deleted"], inv["deleted_at"]) == (True, rows(store)[-1]["observed_at"])
+    assert inv["deleted_at"].endswith("+00:00")
+
+
+def test_a_deleted_position_keeps_its_first_deletion_time(store):
+    store.ingest("CONNECTION_SYNCED", synced(ETF, wid=1), 30)
+    store.ingest("ACCOUNT_DISABLED", {"id_webhook_data": 2, "id": 12}, 30)
+    first = store.investments()[0]["deleted_at"]
+    store.ingest("CONNECTION_DELETED", {"id_webhook_data": 3, "connection": {"id": 3}}, 30)
+    store.replace_investments([], connection=3)
+    assert store.investments()[0]["deleted_at"] == first and len(rows(store)) == 2
+
+
+def test_a_backfill_table_from_an_unreleased_shape_is_rebuilt_at_startup(tmp_path):
+    path = tmp_path / "state.db"
+    s = Store(path)
+    s.ingest("CONNECTION_SYNCED", synced(ETF, FUND), 30)
+    with s._conn() as db:  # the table as commit 56cddb7 of this branch created it
+        db.execute("DROP TABLE investment_backfill")
+        db.execute("CREATE TABLE investment_backfill (id_investment INTEGER PRIMARY KEY, done_at TEXT NOT NULL)")
+        db.execute("INSERT INTO investment_backfill VALUES (900, '2026-12-08T00:00:00+00:00')")
+    s2 = Store(path)
+    assert s2.pending_unitvalues() == [900, 901]  # markers dropped: pulled again, which is idempotent
+    s2.unitvalues_attempted(900)
+    s2.save_unitvalues(901, [])
+    assert s2.pending_unitvalues() == [900]
+    Store(path)  # the current shape is left alone
+    assert s2.unitvalues(901)["backfilled"] is True and s2.pending_unitvalues() == [900]
+
+
+@pytest.mark.parametrize("bad_id", [True, "900", 900.0, None], ids=repr)
+@pytest.mark.parametrize("build", [synced, account_synced], ids=["CONNECTION_SYNCED", "ACCOUNT_SYNCED"])
+def test_a_webhook_item_without_an_integer_id_is_skipped(client, build, bad_id):
+    # a JSON true would be stored as id 1; the webhook is still accepted, its readable items applied
+    event = "CONNECTION_SYNCED" if build is synced else "ACCOUNT_SYNCED"
+    assert post(client, event, build(ETF | {"id": bad_id}, FUND)).status_code == 200
+    body = client.get("/api/investments/history", headers=MTLS).json()
+    assert [r["id_investment"] for r in body["rows"]] == [901]
+    assert [i["id"] for i in client.get("/api/investments", headers=MTLS).json()["investments"]] == [901]
+
+
+def test_replace_refuses_an_item_without_an_integer_id(store):
+    from powens_webhook.store import UnusableList
+
+    store.ingest("CONNECTION_SYNCED", synced(ETF, FUND, wid=1), 30)
+    with pytest.raises(UnusableList):
+        store.replace_investments([ETF | {"valuation": 1.0}, FUND | {"id": True}], account=12)
+    assert brief(store) == [(900, 4500.0, False), (901, 500.0, False)]
+
+
+def test_deleted_at_is_when_the_position_left_not_its_last_change(store):
+    dated = ETF | {"deleted": "2026-12-06 08:00:00"}
+    store.ingest("CONNECTION_SYNCED", synced(ETF, wid=1), 30)
+    store.ingest("CONNECTION_SYNCED", synced(dated, wid=2), 30)
+    store.ingest("CONNECTION_SYNCED", synced(dated | {"valuation": 4400.0}, wid=3), 30)  # still deleted, new value
+    got = rows(store)
+    assert [(r["valuation"], r["deleted"]) for r in got] == [(4500.0, False), (4500.0, True), (4400.0, True)]
+    assert store.investments()[0]["deleted_at"] == got[1]["observed_at"]
+    store.ingest("CONNECTION_SYNCED", synced(ETF, wid=4), 30)
+    store.ingest("CONNECTION_SYNCED", synced(dated, wid=5), 30)  # it left a second time: the later time
+    assert store.investments()[0]["deleted_at"] == rows(store)[-1]["observed_at"] != got[1]["observed_at"]
+
+
+@pytest.mark.parametrize("build", [synced, account_synced], ids=["CONNECTION_SYNCED", "ACCOUNT_SYNCED"])
+def test_positions_sent_for_a_disabled_account_are_not_live(store, build):
+    # Powens: disabling an account deletes its investments; a payload that still lists them changes nothing
+    event = "CONNECTION_SYNCED" if build is synced else "ACCOUNT_SYNCED"
+    store.ingest("CONNECTION_SYNCED", synced(ETF, wid=1), 30)
+    store.ingest("ACCOUNT_DISABLED", {"id_webhook_data": 2, "id": 12}, 30)
+    p = build(ETF | {"valuation": 4600.0}, FUND, wid=3)
+    (p["connection"]["accounts"][1] if build is synced else p)["disabled"] = "2026-12-06 08:00:00"
+    store.ingest(event, p, 30)
+    assert state(store) == [(900, True)] and brief(store) == [(900, 4500.0, False), (900, 4500.0, True)]
+
+
+def test_an_account_disabled_by_a_sync_payload_flags_its_positions(store):
+    store.ingest("CONNECTION_SYNCED", synced(ETF, wid=1), 30)
+    p = synced(ETF, wid=2)
+    p["connection"]["accounts"][1]["disabled"] = "2026-12-06 08:00:00"
+    store.ingest("CONNECTION_SYNCED", p, 30)
+    assert state(store) == [(900, True)]
+    store.ingest("CONNECTION_SYNCED", synced(ETF, wid=3), 30)  # enabled again
+    assert state(store) == [(900, False)]

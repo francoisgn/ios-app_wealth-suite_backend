@@ -167,6 +167,11 @@ class Store:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as db:
+            # investment_backfill as an unreleased commit of #18 created it (no `attempt`, done_at NOT NULL):
+            # rebuilt empty, the unit values are pulled again (idempotent)
+            columns = [r["name"] for r in db.execute("PRAGMA table_info(investment_backfill)")]
+            if columns and "attempt" not in columns:
+                db.execute("DROP TABLE investment_backfill")
             db.executescript(SCHEMA)
             # accounts stored by a version without history: their current state is the first observation
             for (acc_id,) in db.execute(
@@ -241,15 +246,29 @@ class Store:
             return [dict(r) for r in db.execute(sql, args).fetchall()]
 
     def investments(self) -> list[dict[str, Any]]:
+        """Every position stored, with its last known values. A position that left (Powens dated it, the
+        API list no longer holds it, its account was disabled or its connection deleted) stays, with
+        `deleted` true and `deleted_at`, the time this store saw it leave (operator decision, README)."""
         with self._conn() as db:
             rows = db.execute(
-                "SELECT id, id_account, label, code, quantity, unitvalue, valuation, diff, raw FROM investments"
-                " ORDER BY valuation DESC, id"
+                "SELECT i.id, i.id_account, i.label, i.code, i.quantity, i.unitvalue, i.valuation, i.diff, i.raw,"
+                " h.deleted AS gone,"
+                # when it left: the first of its last run of deleted rows (a deleted position can still change)
+                " (SELECT d.observed_at FROM investment_history d WHERE d.id_investment = i.id AND d.deleted = 1"
+                "  AND d.seq > COALESCE((SELECT MAX(l.seq) FROM investment_history l"
+                "  WHERE l.id_investment = i.id AND l.deleted = 0), 0) ORDER BY d.seq LIMIT 1) AS seen_at"
+                " FROM investments i LEFT JOIN investment_history h ON h.id_investment = i.id"
+                " AND h.seq = (SELECT MAX(seq) FROM investment_history WHERE id_investment = i.id)"
+                " ORDER BY i.valuation DESC, i.id"
             ).fetchall()
         out = []
         for r in rows:
             inv = dict(r)
-            out.append(inv | _raw_fields(_raw_object(inv.pop("raw"))))
+            gone, seen_at = inv.pop("gone"), inv.pop("seen_at")
+            fields = _raw_fields(_raw_object(inv.pop("raw")))
+            if gone is not None:  # the history is the reference: it also knows the positions that vanished
+                fields["deleted"] = bool(gone)
+            out.append(inv | fields | {"deleted_at": seen_at if fields["deleted"] else None})
         return out
 
     def connections(self) -> list[dict[str, Any]]:
@@ -300,19 +319,19 @@ class Store:
     def counts(self) -> dict[str, int]:
         """Counts for the status command (no bank data).
 
-        `investments` (current positions Powens does not flag deleted) should equal
-        `investment_history_live_positions` (positions whose last history row is not a deleted one).
+        `investments` (positions stored, gone ones included) should equal `investment_history_positions`:
+        every stored position has a history. `investment_history_live_positions` are those not deleted.
         """
         queries = {
+            "investments": "SELECT COUNT(*) FROM investments",
             "investment_history_rows": "SELECT COUNT(*) FROM investment_history",
             "investment_history_positions": "SELECT COUNT(DISTINCT id_investment) FROM investment_history",
             "investment_history_live_positions": "SELECT COUNT(*) FROM investment_history WHERE deleted = 0"
             " AND seq IN (SELECT MAX(seq) FROM investment_history GROUP BY id_investment)",
             "unitvalues_backfilled": "SELECT COUNT(*) FROM investment_backfill WHERE done_at IS NOT NULL",
         }
-        live = sum(not inv["deleted"] for inv in self.investments())
         with self._conn() as db:
-            return {"investments": live} | {name: db.execute(sql).fetchone()[0] for name, sql in queries.items()}
+            return {name: db.execute(sql).fetchone()[0] for name, sql in queries.items()}
 
     # --- investments from the Powens API (after a sync webhook)
 
@@ -322,13 +341,17 @@ class Store:
         """Apply the full list Powens' API returned for one account or one connection.
 
         Unlike a webhook list, this one is the whole portfolio: a stored position it does not hold is gone
-        (a `deleted` history row, removed from the current state). Only enabled accounts we know are touched.
-        Every item must be attributable to an account, else `UnusableList` and nothing is applied: an item
-        filed nowhere would make its position look gone. In an account's list a missing `id_account` is that
-        account; any other account there, or no integer `id_account` in a connection's list, is refused.
+        (a `deleted` history row; it stays in the current state, served as deleted). Only enabled accounts we
+        know are touched.
+        Every item must have an integer id and be attributable to an account, else `UnusableList` and nothing
+        is applied: an item filed nowhere would make its position look gone. In an account's list a missing
+        `id_account` is that account; any other account there, or no integer `id_account` in a connection's
+        list, is refused.
         """
         by_account: dict[int, list[dict[str, Any]]] = {}
         for inv in investments:
+            if not isinstance(inv, dict) or type(inv.get("id")) is not int:
+                raise UnusableList("a listed position has no usable id")
             acc_id = inv.get("id_account", account)
             if type(acc_id) is not int or (account is not None and acc_id != account):
                 raise UnusableList("a listed position has no usable id_account")
@@ -349,7 +372,6 @@ class Store:
                 for (inv_id,) in stored.fetchall():
                     if inv_id not in keep:
                         _record_gone(db, inv_id)
-                        db.execute("DELETE FROM investments WHERE id = ?", (inv_id,))
 
     def pending_unitvalues(self) -> list[int]:
         """Live positions whose Powens unit-value history is still to pull: never tried first, then the one
@@ -549,11 +571,10 @@ def _record_gone(db: sqlite3.Connection, inv_id: int) -> None:
         db.execute(_HISTORY_INSERT, dict(last) | {"observed_at": _now(), "deleted": 1})
 
 
-def _drop_account_investments(db: sqlite3.Connection, acc_id: int) -> None:
-    """The account is disabled or deleted: its positions leave the state, their history says so."""
+def _account_investments_gone(db: sqlite3.Connection, acc_id: int) -> None:
+    """The account is disabled or deleted: its positions are gone, their history says so (the rows stay)."""
     for (inv_id,) in db.execute("SELECT id FROM investments WHERE id_account = ? ORDER BY id", (acc_id,)).fetchall():
         _record_gone(db, inv_id)
-    db.execute("DELETE FROM investments WHERE id_account = ?", (acc_id,))
 
 
 def _upsert_investment(db: sqlite3.Connection, inv: dict[str, Any], id_account: int) -> None:
@@ -712,17 +733,23 @@ def _upsert_account(db: sqlite3.Connection, acc: dict[str, Any]) -> None:
                 json.dumps(tr),
             ),
         )
+    if acc.get("disabled"):
+        # Powens deletes a disabled account's investments (API reference "Bank accounts"): whatever the payload
+        # still lists, none of them is live
+        _account_investments_gone(db, acc["id"])
+        return
     # Powens documents this list as "the new investments that were found", not as the whole portfolio:
     # a position it does not hold is kept (the full list comes from the API, `Store.replace_investments`)
     for inv in acc.get("investments") or []:
-        _upsert_investment(db, inv, inv.get("id_account", acc["id"]))
+        if isinstance(inv, dict) and type(inv.get("id")) is int:  # not a JSON true, which SQLite would store as 1
+            _upsert_investment(db, inv, inv.get("id_account", acc["id"]))
 
 
 def _delete_connection(db: sqlite3.Connection, conn_id: int) -> None:
     accounts = [r[0] for r in db.execute("SELECT id FROM accounts WHERE id_connection = ?", (conn_id,))]
     for acc_id in accounts:
         db.execute("DELETE FROM transactions WHERE id_account = ?", (acc_id,))
-        _drop_account_investments(db, acc_id)
+        _account_investments_gone(db, acc_id)
         _record_balance(db, acc_id, disabled=True)
     db.execute("DELETE FROM accounts WHERE id_connection = ?", (conn_id,))
     db.execute("DELETE FROM connections WHERE id = ?", (conn_id,))
@@ -751,10 +778,10 @@ def _on_connection_deleted(db: sqlite3.Connection, payload: dict[str, Any]) -> N
 
 
 def _on_account_disabled(db: sqlite3.Connection, payload: dict[str, Any]) -> None:
-    # Powens deletes a disabled account's transactions and investments: mirror it
+    # Powens deletes a disabled account's transactions and investments: transactions go, positions are flagged
     if "id" in payload:
         db.execute("DELETE FROM transactions WHERE id_account = ?", (payload["id"],))
-        _drop_account_investments(db, payload["id"])
+        _account_investments_gone(db, payload["id"])
         db.execute("UPDATE accounts SET disabled = 1 WHERE id = ?", (payload["id"],))
         _record_balance(db, payload["id"])
 

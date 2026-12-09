@@ -47,7 +47,7 @@ user, one host, no third-party hosting of bank data.
 | `GET /api/summary` | mTLS | net worth per currency, account count, connections and their state, last webhook |
 | `GET /api/accounts` | mTLS | accounts (balance, type, connector) |
 | `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000; each has `id`, `id_account`, `date`, `value`, `wording` and `type` (the Powens transaction type as received, `null` if absent; Powens may add values, keep a fallback) |
-| `GET /api/investments` | mTLS | current positions: `id`, `id_account`, `label`, `code` (ISIN), `quantity`, `unitvalue`, `valuation`, `diff`, `unitprice` (buy price of one unit), `vdate` (value date), `asset_category` (free text, `null` unless Powens provides it) and `deleted` (`true` when Powens still lists the position with a deletion date) |
+| `GET /api/investments` | mTLS | every position stored, with its last known values: `id`, `id_account`, `label`, `code` (ISIN), `quantity`, `unitvalue`, `valuation`, `diff`, `unitprice` (buy price of one unit), `vdate` (value date), `asset_category` (free text, `null` unless Powens provides it), `deleted` and `deleted_at`. A position that was sold or vanished **stays in the list** with `deleted: true` and `deleted_at` (UTC time this backend first saw it gone, else `null`): the app filters, a deleted position is never a live one. Its `id_account` may name an account that is disabled or no longer listed ([Investments](#investments)) |
 | `GET /api/investments/history?after=SEQ&limit=N` | mTLS | position observations (one per change of quantity, unitprice, unitvalue, valuation or deleted, never deleted), oldest first, same contract as `/api/balances/history` (`rows`, `next`, `more`, `latest`, `limit` 1 to 5000, default 1000, else 400). A row: `seq`, `id_investment`, `id_account`, `observed_at`, `vdate`, `code`, `label`, `quantity`, `unitprice`, `unitvalue`, `valuation`, `currency` (the account's), `asset_category`, `deleted` ([Investments](#investments)) |
 | `GET /api/investments/{id}/unitvalues` | mTLS | unit values Powens held before this backend first saw the position: `id_investment`, `backfilled` (`false` until the one-time pull succeeded) and `unitvalues` (`vdate`, `unitvalue`, oldest first). An unknown id answers an empty list, a malformed one 404 |
 | `GET /api/balances/history?after=SEQ&limit=N` | mTLS | balance observations (one per change of balance, currency, type or disabled, never deleted), oldest first, `limit` 1 to 5000 (default 1000, else 400); returns `rows`, `next` (cursor), `more` and `latest` (highest seq: a cursor above it means a restored database, pull again from 0). The app computes days, totals and changes |
@@ -66,6 +66,17 @@ user, one host, no third-party hosting of bank data.
 - **`deleted: true`** in a history row means the position is gone: Powens gave it a deletion date, its account was
   disabled or its connection deleted, or the full list read from the API no longer holds it. The row repeats the
   last known values. A position that comes back gets a new row with `deleted: false`.
+- **Gone positions stay in `/api/investments`** (operator decision, 2026-12-08, recorded here: this repository
+  has no `docs/DECISIONS.md`): a position is never removed from the current state, it is served with
+  `deleted: true`, its last known values and `deleted_at`, the `observed_at` of the history row that first
+  marked it gone (a later change of a deleted position does not move it). The flag comes from the history, so
+  both routes always agree. The list only grows; a client that wants the live portfolio keeps
+  `deleted: false`. Positions that an earlier version had already removed are not restored, and one stored
+  with a Powens deletion date before this version gets the first start of this version as `deleted_at`.
+- **A disabled account has no live position**: Powens deletes the investments of a disabled account
+  ([bank accounts](https://docs.powens.com/api-reference/products/data-aggregation/bank-accounts)), so a sync
+  payload whose account is `disabled` marks its positions deleted, whatever it lists. A list item without an
+  integer `id` is skipped in a webhook and refuses a list read from the API.
 - **Webhook lists are not the whole portfolio**: Powens documents `investments` in `CONNECTION_SYNCED` and
   `ACCOUNT_SYNCED` as "the new investments that were found"
   ([connections](https://docs.powens.com/api-reference/user-connections/connections),
@@ -73,7 +84,7 @@ user, one host, no third-party hosting of bank data.
   missing from a webhook is kept. After each new sync webhook the backend reads
   `GET /users/me/connections/{id}/investments` or `GET /users/me/accounts/{id}/investments`
   ([investments](https://docs.powens.com/api-reference/products/wealth-aggregation/investments)) and only a
-  position missing from that list is marked gone. Whether these lists return positions with a deletion date is
+  position missing from that list is marked deleted. Whether these lists return positions with a deletion date is
   not documented: both cases are handled, to be confirmed on the first real delivery (#18).
 - **Only a complete list proves an absence**: Powens lists are paginated
   ([API design](https://docs.powens.com/api-reference/overview/api-design), `limit` at most 1000). The backend
@@ -90,8 +101,9 @@ user, one host, no third-party hosting of bank data.
   sight are in the history rows (`vdate`, `unitvalue`).
 - A Powens call that fails never fails the webhook: the state from the webhook is kept, the failure is logged
   with the route and the status only.
-- `python -m powens_webhook status` prints counts (`counts`): `investments` should equal
-  `investment_history_live_positions`.
+- `python -m powens_webhook status` prints counts (`counts`): `investments` (positions stored, gone ones
+  included) should equal `investment_history_positions`; `investment_history_live_positions` counts those not
+  deleted.
 
 ## Run your own
 
