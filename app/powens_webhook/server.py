@@ -127,6 +127,14 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             return JSONResponse({"error": "since must be YYYY-MM-DD"}, status_code=400)
         return JSONResponse({"transactions": store.transactions(since, account, limit)})
 
+    async def api_transactions_feed(request: Request) -> JSONResponse:
+        if denied := require_mtls(request):
+            return denied
+        cursor = _cursor(request)
+        if cursor is None:
+            return JSONResponse({"error": "after must be 0 or more, limit 1 to 5000"}, status_code=400)
+        return JSONResponse(store.transactions_feed(*cursor))
+
     async def api_balance_history(request: Request) -> JSONResponse:
         if denied := require_mtls(request):
             return denied
@@ -209,6 +217,7 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             Route("/api/summary", api_summary),
             Route("/api/accounts", api_accounts),
             Route("/api/transactions", api_transactions),
+            Route("/api/transactions/feed", api_transactions_feed),
             Route("/api/investments", api_investments),
             Route("/api/balances/history", api_balance_history),
             Route("/api/edits", api_edits, methods=["POST"]),

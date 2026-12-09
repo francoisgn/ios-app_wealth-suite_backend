@@ -53,6 +53,16 @@ CREATE TABLE IF NOT EXISTS transactions (
     raw TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS transactions_account_date ON transactions (id_account, date);
+-- one row per transaction id, moved to a new seq on every insert, change or delete (tombstone): the phone's feed (#32)
+CREATE TABLE IF NOT EXISTS transaction_feed (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id INTEGER NOT NULL UNIQUE,
+    id_account INTEGER NOT NULL,
+    date TEXT,
+    value REAL,
+    wording TEXT,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS investments (
     id INTEGER PRIMARY KEY,
     id_account INTEGER NOT NULL,
@@ -129,6 +139,12 @@ class Store:
                 "SELECT id FROM accounts WHERE id NOT IN (SELECT id_account FROM balance_history) ORDER BY id"
             ).fetchall():
                 _record_balance(db, acc_id)
+            # transactions stored by a version without the feed enter it once, oldest first
+            db.execute(
+                "INSERT INTO transaction_feed (id, id_account, date, value, wording)"
+                " SELECT id, id_account, date, value, wording FROM transactions"
+                " WHERE id NOT IN (SELECT id FROM transaction_feed) ORDER BY date, id"
+            )
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -199,6 +215,21 @@ class Store:
         with self._conn() as db:
             rows = db.execute("SELECT id, connector, state, error, last_update FROM connections").fetchall()
         return [dict(r) for r in rows]
+
+    def transactions_feed(self, after: int, limit: int) -> dict[str, Any]:
+        """Transactions changed after the cursor, oldest change first; same contract as `balance_history`.
+
+        A deleted transaction is a row with `deleted: true` and no date, value or wording.
+        """
+        with self._conn() as db:
+            latest = db.execute("SELECT COALESCE(MAX(seq), 0) FROM transaction_feed").fetchone()[0]
+            got = db.execute(
+                "SELECT seq, id, id_account, date, value, wording, deleted FROM transaction_feed"
+                " WHERE seq > ? ORDER BY seq LIMIT ?",
+                (after, limit + 1),
+            ).fetchall()
+        rows = [dict(r) | {"deleted": bool(r["deleted"])} for r in got[:limit]]
+        return {"rows": rows, "next": rows[-1]["seq"] if rows else after, "more": len(got) > limit, "latest": latest}
 
     def balance_history(self, after: int, limit: int) -> dict[str, Any]:
         """Observations with seq > after, oldest first; `next` is the cursor to pass back.
@@ -296,6 +327,32 @@ class Store:
             "accounts": sum(r["accounts"] for r in totals),
             "last_webhook_at": last,
         }
+
+
+def _feed_put(db: sqlite3.Connection, tid: int) -> None:
+    """Move a stored transaction to the end of the feed, unless the feed already holds it unchanged."""
+    row = db.execute("SELECT id_account, date, value, wording FROM transactions WHERE id = ?", (tid,)).fetchone()
+    if row is None:
+        return
+    seen = db.execute(
+        "SELECT id_account, date, value, wording, deleted FROM transaction_feed WHERE id = ?", (tid,)
+    ).fetchone()
+    if seen is not None and tuple(seen) == (*tuple(row), 0):
+        return
+    db.execute(
+        "INSERT OR REPLACE INTO transaction_feed (id, id_account, date, value, wording, deleted)"
+        " VALUES (?, ?, ?, ?, ?, 0)",
+        (tid, *tuple(row)),
+    )
+
+
+def _delete_transactions(db: sqlite3.Connection, acc_id: int) -> None:
+    """Delete an account's transactions, each leaving a tombstone in the feed."""
+    for (tid,) in db.execute(
+        "SELECT id FROM transactions WHERE id_account = ? ORDER BY date, id", (acc_id,)
+    ).fetchall():
+        db.execute("INSERT OR REPLACE INTO transaction_feed (id, id_account, deleted) VALUES (?, ?, 1)", (tid, acc_id))
+    db.execute("DELETE FROM transactions WHERE id_account = ?", (acc_id,))
 
 
 def _record_balance(db: sqlite3.Connection, acc_id: int, *, disabled: bool | None = None) -> None:
@@ -545,6 +602,7 @@ def _upsert_account(db: sqlite3.Connection, acc: dict[str, Any]) -> None:
                 json.dumps(tr),
             ),
         )
+        _feed_put(db, tr["id"])
     if acc.get("investments") is not None:
         # the list is the account's full portfolio: replace it
         db.execute("DELETE FROM investments WHERE id_account = ?", (acc["id"],))
@@ -570,7 +628,7 @@ def _upsert_account(db: sqlite3.Connection, acc: dict[str, Any]) -> None:
 def _delete_connection(db: sqlite3.Connection, conn_id: int) -> None:
     accounts = [r[0] for r in db.execute("SELECT id FROM accounts WHERE id_connection = ?", (conn_id,))]
     for acc_id in accounts:
-        db.execute("DELETE FROM transactions WHERE id_account = ?", (acc_id,))
+        _delete_transactions(db, acc_id)
         db.execute("DELETE FROM investments WHERE id_account = ?", (acc_id,))
         _record_balance(db, acc_id, disabled=True)
     db.execute("DELETE FROM accounts WHERE id_connection = ?", (conn_id,))
@@ -602,7 +660,7 @@ def _on_connection_deleted(db: sqlite3.Connection, payload: dict[str, Any]) -> N
 def _on_account_disabled(db: sqlite3.Connection, payload: dict[str, Any]) -> None:
     # Powens deletes a disabled account's transactions and investments: mirror it
     if "id" in payload:
-        db.execute("DELETE FROM transactions WHERE id_account = ?", (payload["id"],))
+        _delete_transactions(db, payload["id"])
         db.execute("DELETE FROM investments WHERE id_account = ?", (payload["id"],))
         db.execute("UPDATE accounts SET disabled = 1 WHERE id = ?", (payload["id"],))
         _record_balance(db, payload["id"])
