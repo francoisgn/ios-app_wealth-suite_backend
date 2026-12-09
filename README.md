@@ -41,7 +41,7 @@ user, one host, no third-party hosting of bank data.
 |---|---|
 | `app/powens_webhook/` | `signature.py` (HMAC), `store.py` (SQLite + event handlers), `powens.py` (API client), `server.py` (routes), `__main__.py` (CLI) |
 | `Caddyfile`, `compose.yaml`, `Dockerfile` | the stack: TLS and mTLS at the edge, hardened containers (non-root, no capabilities, app filesystem read-only) |
-| `deploy/` | `deploy.sh` (tar over ssh, build, smoke test), `set-secrets.sh` (macOS keychain → `secrets.env`), `env.sh` + your `env.local.sh` |
+| `deploy/` | `deploy.sh` (tar over ssh, build, smoke test), `set-secrets.sh` (macOS keychain → `secrets.env`), `powens-hmac.sh` (Powens HMAC webhook provider → keychain), `env.sh` + your `env.local.sh` |
 | `mtls/` | `make-ca.sh` (client CA, key in the keychain), `issue-client.sh` (2-year `.p12` per device) |
 
 ### Endpoints
@@ -63,38 +63,114 @@ user, one host, no third-party hosting of bank data.
 
 ## Run your own
 
-What you need: a [Powens](https://www.powens.com/) client application, a Docker host you control (tested on a
-Synology NAS, DSM 7, docker-compose 1.28), a DNS name pointing to your public IP, a router that forwards public
-port 443 to the host, a TLS certificate for that name, and a Mac (the scripts use the macOS keychain).
+Everyone runs their own copy with their own **free Powens sandbox** and their own host: one user, no paid plan.
+What you need: a [Powens](https://www.powens.com/) console account, a Docker host you control (tested on a Synology NAS,
+DSM 7, docker-compose 1.28), a DNS name such as `wealth.<domain>.<tld>` pointing to your public IP, a router that
+forwards public port 443 to the host, a TLS certificate for that name, and a Mac (the scripts use the macOS
+keychain).
+
+**Decision** (2026-12-09): the project targets a Powens sandbox domain, single user, self-hosted. No production
+domain is planned; each reader uses their own sandbox account (#21).
+
+### 1. Powens console
+
+Console: <https://console.budget-insight.com/>. Steps from the Powens
+[quick start](https://docs.powens.com/documentation/integration-guides/quick-start):
+
+1. Sign up, create the organization, then **register a domain**: it is created as a sandbox and "automatically
+   suffixed with `-sandbox.biapi.pro`". Keep the part before `.biapi.pro` (e.g. `myproject-sandbox`): it is the
+   `domain` value below.
+2. **Register a client application**: it gives the *Client ID* and *Client secret*. Set its redirect URL to
+   `patrimoine://powens-callback` (the iPhone app's URL scheme; Powens accepts "HTTPS protocol, or an
+   app-specific scheme"). Not your backend's URL: the webview returns to the app.
+3. **Configuration token**: "only available in the Settings section of the console"
+   ([configuration API](https://docs.powens.com/api-reference/api-setup/configuration)). It is used once, to
+   create the HMAC provider (step 3).
+
+Do not add the webhooks yet: they need the HMAC provider (step 3).
+
+### 2. Secrets in the macOS keychain
+
+Service `wealth-suite` (or `$KEYCHAIN_SERVICE` from `deploy/env.local.sh`), one item per account. Each command
+prompts for the value: it never goes in argv, a file or the shell history.
+
+| Account | Value | Read by |
+|---|---|---|
+| `domain` | the subdomain only, e.g. `myproject-sandbox` | `deploy/set-secrets.sh`, `deploy/powens-hmac.sh` |
+| `client-id`, `client-secret` | the client application | `deploy/set-secrets.sh` |
+| `config-token` | the configuration token | `deploy/powens-hmac.sh` only |
+| `webhook-secret` | the HMAC provider key: written by `deploy/powens-hmac.sh`, never by hand | `deploy/set-secrets.sh` |
 
 ```bash
-# 0. Your host values, never committed
-cp deploy/env.local.sh.example deploy/env.local.sh && $EDITOR deploy/env.local.sh
+cp deploy/env.local.sh.example deploy/env.local.sh && $EDITOR deploy/env.local.sh   # host values, never committed
+for a in domain client-id client-secret config-token; do security add-generic-password -s wealth-suite -a $a -w; done
+```
 
-# 1. Powens secrets (once), in the keychain: console → client application (client id/secret), domain name,
-#    then the HMAC auth provider (POST /webhooks/auth, type hmac_signature: its secret_key is shown once).
-for a in domain client-id client-secret webhook-secret; do security add-generic-password -s wealth-suite -a $a -w; done
+### 3. HMAC webhook provider
 
-# 2. Client CA for /api (once): key in the keychain, certificate in mtls/client-ca.pem (git-ignored)
+```bash
+deploy/powens-hmac.sh
+```
+
+It creates the provider (`POST /2.0/webhooks/auth`, type `hmac_signature`, Bearer configuration token,
+[webhooks guide](https://docs.powens.com/documentation/integration-guides/webhooks)) and stores its
+`config.secret_key` straight into `webhook-secret`. Powens shows that key once ("you will not be able to access it
+anymore after this"): the script never prints it and refuses to run if `webhook-secret` already exists.
+
+- HTTP error (wrong token or domain): it prints the status only; nothing is created.
+- Provider created but the keychain write failed: the key is lost. Delete the provider whose id it prints in the
+  console, then run it again.
+
+### 4. Webhooks
+
+Console → Webhooks: one per event, URL `https://wealth.<domain>.<tld>/webhook/<EVENT>`, each associated with the
+HMAC provider (the association is made in the console, per the
+[webhooks guide](https://docs.powens.com/documentation/integration-guides/webhooks)):
+`CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED`, `USER_DELETED`.
+
+### 5. Client CA, deploy, secrets, Powens user
+
+```bash
+# Client CA for /api (once): key in the keychain, certificate in mtls/client-ca.pem (git-ignored)
 mtls/make-ca.sh
 
-# 3. Deploy (ssh to the host), push the secrets, check
+# Deploy (ssh to the host), push the 4 secrets, check
 deploy/deploy.sh && deploy/set-secrets.sh && deploy/deploy.sh --status
 
-# 4. Powens user (once): permanent token stored on the host data volume (mode 600)
+# Powens user (once): permanent token stored on the host data volume (mode 600); refuses if one exists
 ssh <host> 'sudo docker exec wealth-suite python -m powens_webhook init-user'
 
-# 5. Powens console → Webhooks: one per event, https://<your-host>/webhook/<EVENT> (CONNECTION_SYNCED,
-#    ACCOUNT_SYNCED, CONNECTION_DELETED, ACCOUNT_DISABLED, USER_DELETED), with the HMAC provider.
-#    Register the app redirect URI (default patrimoine://powens-callback).
-
-# 6. A client certificate per device; the iPhone app imports the .p12 itself
+# A client certificate per device; the iPhone app imports the .p12 itself
 mtls/issue-client.sh iphone ~/somewhere-private
 ```
 
 The server certificate is read from `certs/fullchain.pem` and `certs/privkey.pem` in the stack directory: issue
 it with your own ACME client (DNS-01 works behind a home router). Until then `deploy.sh` installs a 30-day
 self-signed placeholder. Caddy never runs ACME itself.
+
+### 6. Check
+
+- An unsigned webhook is refused: `curl -s -o /dev/null -w '%{http_code}\n' -X POST
+  https://wealth.<domain>.<tld>/webhook/ACCOUNT_SYNCED` prints `401` (`503` means `webhook-secret` is not on the
+  host yet: `deploy/set-secrets.sh`).
+- Add a bank **from the iPhone app** (webview). Powens provides a fake "Connecteur de test" in every domain (any
+  username, password `1234`, [quick start](https://docs.powens.com/documentation/integration-guides/quick-start)).
+- `deploy/deploy.sh --status` then shows every `configured` value `true` (`powens_user` included), `accounts`
+  above 0 and `last_webhook_at` set. The container log has `webhook <EVENT> id=… stored signature=<candidate>`.
+
+A connection added from the **Powens console** belongs to the console's test user, not to the backend's user:
+its accounts still reach the webhooks, but the app cannot manage them. Add banks from the app.
+
+### Powens sandbox: what is documented
+
+| Question | Answer | Source |
+|---|---|---|
+| Rate limits | 30 calls/min, 86400 calls/day (default client) | [fair usage policy](https://docs.powens.com/api-reference/overview/fair-usage-policy) |
+| Intended use | developing and testing an integration; "not intended for" production-like scenarios ("it does not contain real user data") | same page |
+| Number of users and connections | not documented | open question for Powens |
+| Connectors (real banks or test banks only) | not documented in the docs; "Connecteur de test" exists in all domains | [quick start](https://docs.powens.com/documentation/integration-guides/quick-start) |
+| Data retention on a sandbox | not documented | open question for Powens |
+| Personal use of a sandbox with real bank accounts | not documented in the docs | open question for Powens |
 
 ### Migrating an existing install
 
