@@ -61,7 +61,10 @@ CREATE TABLE IF NOT EXISTS transaction_feed (
     date TEXT,
     value REAL,
     wording TEXT,
-    deleted INTEGER NOT NULL DEFAULT 0
+    deleted INTEGER NOT NULL DEFAULT 0,
+    -- Powens TransactionType (e.g. summary_card, the monthly debit of a deferred card) and coming (not yet posted), #37
+    type TEXT,
+    coming INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS investments (
     id INTEGER PRIMARY KEY,
@@ -133,6 +136,13 @@ class Store:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as db:
+            # a feed stored by a version without type and coming: add them, then reissue every live row (below)
+            had_feed = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'transaction_feed'").fetchone()
+            cols = {r[1] for r in db.execute("PRAGMA table_info(transaction_feed)")}
+            reissue = bool(had_feed) and "type" not in cols
+            if reissue:
+                db.execute("ALTER TABLE transaction_feed ADD COLUMN type TEXT")
+                db.execute("ALTER TABLE transaction_feed ADD COLUMN coming INTEGER NOT NULL DEFAULT 0")
             db.executescript(SCHEMA)
             # accounts stored by a version without history: their current state is the first observation
             for (acc_id,) in db.execute(
@@ -140,11 +150,12 @@ class Store:
             ).fetchall():
                 _record_balance(db, acc_id)
             # transactions stored by a version without the feed enter it once, oldest first
-            db.execute(
-                "INSERT INTO transaction_feed (id, id_account, date, value, wording)"
-                " SELECT id, id_account, date, value, wording FROM transactions"
-                " WHERE id NOT IN (SELECT id FROM transaction_feed) ORDER BY date, id"
-            )
+            # (and, with reissue, every live row moves to the end once, now carrying its type and coming)
+            for (tid,) in db.execute(
+                "SELECT id FROM transactions WHERE ? OR id NOT IN (SELECT id FROM transaction_feed) ORDER BY date, id",
+                (reissue,),
+            ).fetchall():
+                _feed_put(db, tid)
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -226,11 +237,11 @@ class Store:
         with self._conn() as db:
             latest = db.execute("SELECT COALESCE(MAX(seq), 0) FROM transaction_feed").fetchone()[0]
             got = db.execute(
-                "SELECT seq, id, id_account, date, value, wording, deleted FROM transaction_feed"
+                "SELECT seq, id, id_account, date, value, wording, type, coming, deleted FROM transaction_feed"
                 " WHERE seq > ? ORDER BY seq LIMIT ?",
                 (after, limit + 1),
             ).fetchall()
-        rows = [dict(r) | {"deleted": bool(r["deleted"])} for r in got[:limit]]
+        rows = [dict(r) | {"coming": bool(r["coming"]), "deleted": bool(r["deleted"])} for r in got[:limit]]
         return {"rows": rows, "next": rows[-1]["seq"] if rows else after, "more": len(got) > limit, "latest": latest}
 
     def balance_history(self, after: int, limit: int) -> dict[str, Any]:
@@ -333,19 +344,34 @@ class Store:
 
 def _feed_put(db: sqlite3.Connection, tid: int) -> None:
     """Move a stored transaction to the end of the feed, unless the feed already holds it unchanged."""
-    row = db.execute("SELECT id_account, date, value, wording FROM transactions WHERE id = ?", (tid,)).fetchone()
-    if row is None:
+    got = db.execute("SELECT id_account, date, value, wording, raw FROM transactions WHERE id = ?", (tid,)).fetchone()
+    if got is None:
         return
+    raw = _loads(got["raw"]) or {}
+    raw = raw if isinstance(raw, dict) else {}
+    kind = raw.get("type")
+    row = (got["id_account"], got["date"], got["value"], got["wording"], kind if isinstance(kind, str) else None)
+    row = (*row, 1 if raw.get("coming") is True else 0)
     seen = db.execute(
-        "SELECT id_account, date, value, wording, deleted FROM transaction_feed WHERE id = ?", (tid,)
+        "SELECT id_account, date, value, wording, type, coming, deleted FROM transaction_feed WHERE id = ?", (tid,)
     ).fetchone()
-    if seen is not None and tuple(seen) == (*tuple(row), 0):
+    if seen is not None and tuple(seen) == (*row, 0):
         return
     db.execute(
-        "INSERT OR REPLACE INTO transaction_feed (id, id_account, date, value, wording, deleted)"
-        " VALUES (?, ?, ?, ?, ?, 0)",
-        (tid, *tuple(row)),
+        "INSERT OR REPLACE INTO transaction_feed (id, id_account, date, value, wording, type, coming, deleted)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+        (tid, *row),
     )
+
+
+def _delete_transaction(db: sqlite3.Connection, tid: int) -> None:
+    """Powens removed one transaction from the bank (#34): drop it, tombstone it once if the feed shows it live."""
+    live = db.execute("SELECT id_account FROM transaction_feed WHERE id = ? AND deleted = 0", (tid,)).fetchone()
+    stored = db.execute("SELECT id_account FROM transactions WHERE id = ?", (tid,)).fetchone()
+    db.execute("DELETE FROM transactions WHERE id = ?", (tid,))
+    acc = live or stored
+    if acc is not None:
+        db.execute("INSERT OR REPLACE INTO transaction_feed (id, id_account, deleted) VALUES (?, ?, 1)", (tid, acc[0]))
 
 
 def _delete_transactions(db: sqlite3.Connection, acc_id: int) -> None:
@@ -595,6 +621,10 @@ def _upsert_account(db: sqlite3.Connection, acc: dict[str, Any]) -> None:
     )
     _record_balance(db, acc["id"])
     for tr in acc.get("transactions") or []:
+        if tr.get("deleted"):
+            # removed from the bank (Powens "Bank transactions" › Transaction: `deleted` DateTime or null)
+            _delete_transaction(db, tr["id"])
+            continue
         db.execute(
             "INSERT OR REPLACE INTO transactions (id, id_account, date, value, wording, raw) VALUES (?, ?, ?, ?, ?, ?)",
             (
