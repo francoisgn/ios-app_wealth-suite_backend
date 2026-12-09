@@ -200,10 +200,17 @@ class Store:
         with self._conn() as db:
             rows = db.execute(
                 "SELECT a.id, a.id_connection, a.name, a.type, a.balance, a.currency, a.iban, a.disabled,"
-                " a.last_update, c.connector FROM accounts a LEFT JOIN connections c ON c.id = a.id_connection"
+                " a.last_update, a.raw, c.connector FROM accounts a LEFT JOIN connections c ON c.id = a.id_connection"
                 " ORDER BY a.type, a.name"
             ).fetchall()
-        return [dict(r) | {"disabled": bool(r["disabled"])} for r in rows]
+        out = []
+        for r in rows:
+            row = dict(r) | {"disabled": bool(r["disabled"])}
+            raw = _loads(row.pop("raw"))
+            # Powens `display` (#38): exposed as sent, a boolean or null; it does not change the totals
+            shown = raw.get("display") if isinstance(raw, dict) else None
+            out.append(row | {"display": shown if isinstance(shown, bool) else None})
+        return out
 
     def transactions(self, since: str | None, account: int | None, limit: int) -> list[dict[str, Any]]:
         sql = "SELECT id, id_account, date, value, wording FROM transactions WHERE 1 = 1"
