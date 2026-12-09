@@ -136,13 +136,16 @@ class Store:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as db:
-            # a feed stored by a version without type and coming: add them, then reissue every live row (below)
+            # schema version 1 (#37): feed rows carry type and coming. A feed stored before it gets both columns and
+            # every live row is reissued once. user_version is set only after the reissue, in the same transaction,
+            # so an interrupted start reissues again on the next one.
             had_feed = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'transaction_feed'").fetchone()
             cols = {r[1] for r in db.execute("PRAGMA table_info(transaction_feed)")}
-            reissue = bool(had_feed) and "type" not in cols
-            if reissue:
+            if had_feed and "type" not in cols:
                 db.execute("ALTER TABLE transaction_feed ADD COLUMN type TEXT")
+            if had_feed and "coming" not in cols:
                 db.execute("ALTER TABLE transaction_feed ADD COLUMN coming INTEGER NOT NULL DEFAULT 0")
+            reissue = bool(had_feed) and db.execute("PRAGMA user_version").fetchone()[0] < 1
             db.executescript(SCHEMA)
             # accounts stored by a version without history: their current state is the first observation
             for (acc_id,) in db.execute(
@@ -150,12 +153,14 @@ class Store:
             ).fetchall():
                 _record_balance(db, acc_id)
             # transactions stored by a version without the feed enter it once, oldest first
-            # (and, with reissue, every live row moves to the end once, now carrying its type and coming)
+            # (and, with reissue, every live row moves to the end once, now carrying its type and coming);
+            # one stored while Powens already marked it deleted (#34) is removed instead
             for (tid,) in db.execute(
                 "SELECT id FROM transactions WHERE ? OR id NOT IN (SELECT id FROM transaction_feed) ORDER BY date, id",
                 (reissue,),
             ).fetchall():
-                _feed_put(db, tid)
+                _settle(db, tid)
+            db.execute("PRAGMA user_version = 1")
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -364,14 +369,22 @@ def _feed_put(db: sqlite3.Connection, tid: int) -> None:
     )
 
 
+def _settle(db: sqlite3.Connection, tid: int) -> None:
+    """A stored transaction enters the feed, or, if its raw payload says Powens removed it, leaves the store."""
+    got = db.execute("SELECT raw FROM transactions WHERE id = ?", (tid,)).fetchone()
+    raw = _loads(got["raw"]) if got is not None else None
+    if isinstance(raw, dict) and raw.get("deleted"):
+        _delete_transaction(db, tid)
+    else:
+        _feed_put(db, tid)
+
+
 def _delete_transaction(db: sqlite3.Connection, tid: int) -> None:
     """Powens removed one transaction from the bank (#34): drop it, tombstone it once if the feed shows it live."""
     live = db.execute("SELECT id_account FROM transaction_feed WHERE id = ? AND deleted = 0", (tid,)).fetchone()
-    stored = db.execute("SELECT id_account FROM transactions WHERE id = ?", (tid,)).fetchone()
     db.execute("DELETE FROM transactions WHERE id = ?", (tid,))
-    acc = live or stored
-    if acc is not None:
-        db.execute("INSERT OR REPLACE INTO transaction_feed (id, id_account, deleted) VALUES (?, ?, 1)", (tid, acc[0]))
+    if live is not None:  # the phone only holds what the feed showed live
+        db.execute("INSERT OR REPLACE INTO transaction_feed (id, id_account, deleted) VALUES (?, ?, 1)", (tid, live[0]))
 
 
 def _delete_transactions(db: sqlite3.Connection, acc_id: int) -> None:

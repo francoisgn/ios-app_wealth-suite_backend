@@ -119,6 +119,7 @@ def test_a_feed_stored_before_type_and_coming_is_reissued_with_them(tmp_path):
     with sqlite3.connect(path) as db:
         db.execute("ALTER TABLE transaction_feed DROP COLUMN type")
         db.execute("ALTER TABLE transaction_feed DROP COLUMN coming")
+        db.execute("PRAGMA user_version = 0")
     store = Store(path)
     rows = feed(store)["rows"]
     assert [(r["id"], r["type"], r["seq"] > 2) for r in rows] == [
@@ -140,3 +141,32 @@ def test_the_raw_payload_is_the_source_of_type_on_migration(tmp_path):
             (json.dumps({"id": 5, "type": "summary_card", "coming": False}),),
         )
     assert [(r["id"], r["type"]) for r in feed(Store(path))["rows"]] == [(5, "summary_card")]
+
+
+def test_a_transaction_stored_already_deleted_is_removed_on_migration(tmp_path):
+    path = tmp_path / "state.db"
+    Store(path)
+    with sqlite3.connect(path) as db:
+        db.execute("DROP TABLE transaction_feed")
+        for tid, raw in [(5, {"id": 5}), (6, {"id": 6, "deleted": "2026-12-01 08:00:00"})]:
+            db.execute(
+                "INSERT INTO transactions (id, id_account, date, value, wording, raw)"
+                " VALUES (?, 11, '2026-12-01', -1, 'X', ?)",
+                (tid, json.dumps(raw)),
+            )
+    store = Store(path)
+    assert ids(feed(store)) == [(5, False)]
+    assert [t["id"] for t in store.transactions(None, None, 100)] == [5]
+
+
+def test_a_reissue_interrupted_after_the_columns_were_added_runs_again(tmp_path):
+    path = tmp_path / "state.db"
+    store = Store(path)
+    store.ingest("CONNECTION_SYNCED", synced(1, TX[:2]), 30)
+    # the previous start added the columns, then stopped before reissuing: rows without type, version 0
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE transaction_feed SET type = NULL")
+        db.execute("PRAGMA user_version = 0")
+    rows = feed(Store(path))["rows"]
+    assert [(r["id"], r["type"], r["seq"]) for r in rows] == [(100, "deferred_card", 3), (101, "summary_card", 4)]
+    assert feed(Store(path))["rows"] == rows
