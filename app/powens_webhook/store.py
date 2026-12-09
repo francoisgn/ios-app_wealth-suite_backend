@@ -584,7 +584,9 @@ def _upsert_account(db: sqlite3.Connection, acc: dict[str, Any]) -> None:
             acc.get("balance"),
             _currency(acc),
             acc.get("iban"),
-            1 if acc.get("disabled") else 0,
+            # an account no longer found at the bank carries `deleted` (Powens Transactions guide › Bank accounts):
+            # it leaves the totals like a disabled one, but keeps its transactions (Powens keeps it readable by ID)
+            1 if acc.get("disabled") or acc.get("deleted") else 0,
             acc.get("last_update"),
             json.dumps(flat),
         ),
