@@ -50,8 +50,9 @@ user, one host, no third-party hosting of bank data.
 |---|---|---|
 | `POST /webhook/{EVENT}` | public, `BI-Signature` + `BI-Signature-Date` (±5 min) | store the event; `CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED` update the state, others are kept raw |
 | `GET /api/summary` | mTLS | net worth per currency, account count, connections and their state, last webhook |
-| `GET /api/accounts` | mTLS | accounts (balance, type, connector) |
+| `GET /api/accounts` | mTLS | accounts (balance, type, connector); an account Powens marks `deleted` (no longer found at the bank) is reported `disabled` and leaves the net worth and `/api/investments`, its transactions stay; `display` is the Powens flag as sent (true, false or null: hidden in the Powens webview), the app decides, the totals ignore it |
 | `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000 |
+| `GET /api/transactions/feed?after=SEQ&limit=N` | mTLS | every insert, change or delete of a transaction, oldest first: one row per transaction id at its last change (`seq`, `id`, `id_account`, `date`, `value`, `wording`, `type`, `coming`, `deleted`); `type` is the Powens TransactionType or null (e.g. `summary_card`, the monthly debit of a deferred card; unknown values passed through), `coming` is true while not yet posted; a deleted one (account or connection gone, or the transaction removed from the bank) comes back with `deleted: true` and no date, value, wording or type; an identical re-send by Powens moves nothing; same cursor contract as `/api/balances/history` (the phone keeps its copy of the transactions from it) |
 | `GET /api/investments` | mTLS | positions (ISIN, quantity, valuation, diff) |
 | `GET /api/balances/history?after=SEQ&limit=N` | mTLS | balance observations (one per change of balance, currency, type or disabled, never deleted), oldest first, `limit` 1 to 5000 (default 1000, else 400); returns `rows`, `next` (cursor), `more` and `latest` (highest seq: a cursor above it means a restored database, pull again from 0). The app computes days, totals and changes |
 | `POST /api/edits` | mTLS | the phone's edits, replayed from its offline queue: `{"edits": [{id, kind, item, field, op: set\|clear, value, made_at}]}`, at most 500 and 1 MiB; one result per edit (`applied`, `duplicate` on replay, `rejected` with a reason, also when an id comes back with other content), applied in order; a `set` pins the field (source `iphone`), `clear` unpins it; every change traced. Editable, each written whole so it is never incoherent: `account.assignment` `{owner, share}` (`me` 100, `partner` 0, `joint` strictly between) and `manual.data` (an asset or liability the banks do not see, item = a client id: `{type, label, currency, value, owner, share, as_of, mortgage?: {rate, monthly_payment, end_date}}`); `as_of` and `made_at` may be up to one day ahead of UTC (a user east of UTC just after midnight) |
@@ -106,6 +107,8 @@ cp deploy/env.local.sh.example deploy/env.local.sh && $EDITOR deploy/env.local.s
 for a in domain client-id client-secret config-token; do security add-generic-password -s wealth-suite -a $a -w; done
 ```
 
+Where every secret lives, names only: [docs/SECRETS.md](docs/SECRETS.md).
+
 ### 3. HMAC webhook provider
 
 ```bash
@@ -118,6 +121,8 @@ It creates the provider (`POST /2.0/webhooks/auth`, type `hmac_signature`, Beare
 anymore after this"): the script never prints it and refuses to run if `webhook-secret` already exists.
 
 - HTTP error (wrong token or domain): it prints the status only; nothing is created.
+- No answer (network failure or timeout): the provider may have been created. Check the console before running it
+  again, or a second provider is created.
 - Provider created but the keychain write failed: the key is lost. Delete the provider whose id it prints in the
   console, then run it again.
 
@@ -168,9 +173,10 @@ its accounts still reach the webhooks, but the app cannot manage them. Add banks
 | Rate limits | 30 calls/min, 86400 calls/day (default client) | [fair usage policy](https://docs.powens.com/api-reference/overview/fair-usage-policy) |
 | Intended use | developing and testing an integration; "not intended for" production-like scenarios ("it does not contain real user data") | same page |
 | Number of users and connections | not documented | open question for Powens |
-| Connectors (real banks or test banks only) | not documented in the docs; "Connecteur de test" exists in all domains | [quick start](https://docs.powens.com/documentation/integration-guides/quick-start) |
+| Connectors (real banks or test banks only) | not documented in the docs; "Connecteur de test" exists in all domains. **Observed on this install** (operator, 2026-12-09): real bank connectors work in the sandbox | [quick start](https://docs.powens.com/documentation/integration-guides/quick-start); operator observation |
 | Data retention on a sandbox | not documented | open question for Powens |
-| Personal use of a sandbox with real bank accounts | not documented in the docs | open question for Powens |
+| Personal use of a sandbox with real bank accounts | not documented in the docs: it works on this install (operator observation), what Powens permits is not sourced | open question for Powens |
+| Production domain | not offered in the console of this account ("contact sales"): production goes through Powens sales (operator observation, 2026-12-09) | operator observation |
 
 ### Migrating an existing install
 
@@ -192,8 +198,9 @@ Everything is tested offline (`tests/`): signature, idempotency, state updates, 
 ## Security notes
 
 - The signed string is `METHOD.endpoint.date.body`. The Powens docs do not say whether `endpoint` is the path or
-  the full URL, nor whether a gzip body is signed compressed: all candidates are accepted, compared in constant
-  time. To be pinned on the first real delivery (#3).
+  the full URL: the real deliveries sign the **path**, the only form accepted (#3). Whether a gzip body is signed
+  compressed is not known yet (no gzip delivery seen): both forms are accepted, compared in constant time, and each
+  accepted delivery logs which one matched.
 - The app port is never published. Caddy strips any incoming `X-Mtls-Subject` and sets it only for a verified
   client certificate; the app refuses `/api` without it.
 - Lost phone: delete the CA key from the keychain, `mtls/make-ca.sh`, reissue the other devices, redeploy.

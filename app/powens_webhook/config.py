@@ -10,7 +10,6 @@ from pathlib import Path
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path
-    public_base_url: str
     powens_domain: str
     client_id: str
     client_secret: str
@@ -37,7 +36,6 @@ class Settings:
         e = os.environ if env is None else env
         return cls(
             data_dir=Path(e.get("DATA_DIR", "/data")),
-            public_base_url=e.get("PUBLIC_BASE_URL", "").rstrip("/"),
             powens_domain=e.get("POWENS_DOMAIN", ""),
             client_id=e.get("POWENS_CLIENT_ID", ""),
             client_secret=e.get("POWENS_CLIENT_SECRET", ""),

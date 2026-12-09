@@ -51,7 +51,7 @@ SYNCED = {
 def settings(tmp_path, **over):
     env = {
         "DATA_DIR": str(tmp_path),
-        "PUBLIC_BASE_URL": BASE,
+        "PUBLIC_BASE_URL": BASE,  # read by nothing since #3; kept set: an old env must not re-enable the URL form
         "POWENS_DOMAIN": "demo-sandbox",
         "POWENS_CLIENT_ID": "cid",
         "POWENS_CLIENT_SECRET": "csecret",
@@ -107,11 +107,13 @@ def test_valid_webhook_is_stored_and_exposed(client):
     assert inv[0]["code"] == "FR0011869353"
 
 
-def test_full_url_endpoint_is_accepted(client):
+def test_full_url_endpoint_is_refused(client):
+    # #3: every real delivery signs the request path; a signature over the full URL is not Powens's form
     path = "/webhook/CONNECTION_SYNCED"
     body = json.dumps(SYNCED).encode()
     r = client.post(path, content=body, headers=signed(path, body, endpoint=BASE + path))
-    assert r.status_code == 200
+    assert r.status_code == 401
+    assert client.post(path, content=body, headers=signed(path, body)).status_code == 200
 
 
 def test_duplicate_delivery_is_idempotent(client):

@@ -4,8 +4,10 @@
 #   https://docs.powens.com/documentation/integration-guides/webhooks
 # Reads keychain "$KEYCHAIN_SERVICE" (default wealth-suite) accounts "domain" (subdomain only, e.g. myproject-sandbox)
 # and "config-token"; writes account "webhook-secret". Powens shows the key once: it goes straight to the keychain.
-# No value is printed or passed as a command argument (curl reads its config, security its command, on stdin).
+# No secret (configuration token, key) is printed or passed as a command argument: curl reads its config and security
+# its command on stdin. On a network error curl may print the domain name, which is not a secret.
 # Refuses to run if "webhook-secret" already exists. macOS only (security, plutil).
+set +x # an inherited xtrace (bash -x) would print the token and the key
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/lib/ui.sh
@@ -35,9 +37,9 @@ ok "domain and configuration token read from keychain $SERVICE"
 # curl config on stdin: the URL (domain) and the Authorization header never reach argv
 response=$(printf 'url = "https://%s.biapi.pro/2.0/webhooks/auth"\nheader = "Authorization: Bearer %s"\n' \
   "$domain" "$token" |
-  curl -K - -sS --max-time 30 -X POST -H 'Content-Type: application/json' \
+  curl -q -K - -sS --max-time 30 -X POST -H 'Content-Type: application/json' \
     --data "{\"type\":\"hmac_signature\",\"name\":\"$PROVIDER_NAME\"}" -w '\n%{http_code}') || {
-  ko "request failed (network or TLS): nothing created"
+  ko "request failed (network, TLS or timeout): the provider may have been created; check the console before running again"
   exit 1
 }
 unset token

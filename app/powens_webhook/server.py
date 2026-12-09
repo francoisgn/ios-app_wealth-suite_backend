@@ -71,14 +71,11 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
                 return PlainTextResponse("bad gzip\n", status_code=400)
             if len(body) > MAX_GUNZIP:
                 return PlainTextResponse("too large\n", status_code=413)
-        path = request.url.path
-        endpoints = {"path": path}
-        if s.public_base_url:
-            endpoints["url"] = s.public_base_url + path
         candidate = signature.match(
             secret=s.webhook_secret,
             method=request.method,
-            endpoints=endpoints,
+            # #3: Powens signs the request path (every real delivery); the full URL is not accepted
+            endpoints={"path": request.url.path},
             date=request.headers.get("bi-signature-date"),
             bodies={"raw": raw} if body is raw else {"raw": raw, "gunzipped": body},
             signature=request.headers.get("bi-signature"),
@@ -129,6 +126,14 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
         if since and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", since):
             return JSONResponse({"error": "since must be YYYY-MM-DD"}, status_code=400)
         return JSONResponse({"transactions": store.transactions(since, account, limit)})
+
+    async def api_transactions_feed(request: Request) -> JSONResponse:
+        if denied := require_mtls(request):
+            return denied
+        cursor = _cursor(request)
+        if cursor is None:
+            return JSONResponse({"error": "after must be 0 or more, limit 1 to 5000"}, status_code=400)
+        return JSONResponse(store.transactions_feed(*cursor))
 
     async def api_balance_history(request: Request) -> JSONResponse:
         if denied := require_mtls(request):
@@ -212,6 +217,7 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             Route("/api/summary", api_summary),
             Route("/api/accounts", api_accounts),
             Route("/api/transactions", api_transactions),
+            Route("/api/transactions/feed", api_transactions_feed),
             Route("/api/investments", api_investments),
             Route("/api/balances/history", api_balance_history),
             Route("/api/edits", api_edits, methods=["POST"]),
