@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS transactions (
 );
 CREATE INDEX IF NOT EXISTS transactions_account_date ON transactions (id_account, date);
 -- one row per transaction id, moved to a new seq on every insert, change or delete (tombstone): the phone's feed (#32)
+-- type: Powens TransactionType (e.g. summary_card, the monthly debit of a deferred card); coming: not yet posted (#37)
 CREATE TABLE IF NOT EXISTS transaction_feed (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     id INTEGER NOT NULL UNIQUE,
@@ -62,7 +63,6 @@ CREATE TABLE IF NOT EXISTS transaction_feed (
     value REAL,
     wording TEXT,
     deleted INTEGER NOT NULL DEFAULT 0,
-    -- Powens TransactionType (e.g. summary_card, the monthly debit of a deferred card) and coming (not yet posted), #37
     type TEXT,
     coming INTEGER NOT NULL DEFAULT 0
 );

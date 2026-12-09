@@ -26,6 +26,24 @@ TX = [
 ]
 
 
+# transaction_feed as the previous version created it (rebuilt rather than DROP COLUMN, missing on older SQLite)
+OLD_FEED = """
+CREATE TABLE old_feed (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id INTEGER NOT NULL UNIQUE,
+    id_account INTEGER NOT NULL,
+    date TEXT,
+    value REAL,
+    wording TEXT,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO old_feed (seq, id, id_account, date, value, wording, deleted)
+    SELECT seq, id, id_account, date, value, wording, deleted FROM transaction_feed;
+DROP TABLE transaction_feed;
+ALTER TABLE old_feed RENAME TO transaction_feed;
+"""
+
+
 def by_id(store):
     return {r["id"]: r for r in feed(store)["rows"]}
 
@@ -117,8 +135,7 @@ def test_a_feed_stored_before_type_and_coming_is_reissued_with_them(tmp_path):
     store.ingest("CONNECTION_SYNCED", synced(1, TX[:2]), 30)
     # the database as the previous version left it: no type or coming column
     with sqlite3.connect(path) as db:
-        db.execute("ALTER TABLE transaction_feed DROP COLUMN type")
-        db.execute("ALTER TABLE transaction_feed DROP COLUMN coming")
+        db.executescript(OLD_FEED)
         db.execute("PRAGMA user_version = 0")
     store = Store(path)
     rows = feed(store)["rows"]
