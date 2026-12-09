@@ -207,6 +207,8 @@ class Store:
         with self._conn() as db:
             rows = db.execute(
                 "SELECT id, id_account, label, code, quantity, unitvalue, valuation, diff FROM investments"
+                # positions of an account out of the totals (disabled, or deleted at the bank: #35) are not listed
+                " WHERE id_account NOT IN (SELECT id FROM accounts WHERE disabled = 1)"
                 " ORDER BY valuation DESC"
             ).fetchall()
         return [dict(r) for r in rows]
@@ -584,7 +586,9 @@ def _upsert_account(db: sqlite3.Connection, acc: dict[str, Any]) -> None:
             acc.get("balance"),
             _currency(acc),
             acc.get("iban"),
-            1 if acc.get("disabled") else 0,
+            # an account no longer found at the bank carries `deleted` (Powens Transactions guide › Bank accounts):
+            # it leaves the totals like a disabled one, but keeps its transactions (Powens keeps it readable by ID)
+            1 if acc.get("disabled") or acc.get("deleted") else 0,
             acc.get("last_update"),
             json.dumps(flat),
         ),

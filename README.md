@@ -50,7 +50,7 @@ user, one host, no third-party hosting of bank data.
 |---|---|---|
 | `POST /webhook/{EVENT}` | public, `BI-Signature` + `BI-Signature-Date` (±5 min) | store the event; `CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED` update the state, others are kept raw |
 | `GET /api/summary` | mTLS | net worth per currency, account count, connections and their state, last webhook |
-| `GET /api/accounts` | mTLS | accounts (balance, type, connector) |
+| `GET /api/accounts` | mTLS | accounts (balance, type, connector); an account Powens marks `deleted` (no longer found at the bank) is reported `disabled` and leaves the net worth and `/api/investments`, its transactions stay |
 | `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000 |
 | `GET /api/transactions/feed?after=SEQ&limit=N` | mTLS | every insert, change or delete of a transaction, oldest first: one row per transaction id at its last change (`seq`, `id`, `id_account`, `date`, `value`, `wording`, `deleted`); a deleted one comes back with `deleted: true` and no date, value or wording; an identical re-send by Powens moves nothing; same cursor contract as `/api/balances/history` (the phone keeps its copy of the transactions from it) |
 | `GET /api/investments` | mTLS | positions (ISIN, quantity, valuation, diff) |
