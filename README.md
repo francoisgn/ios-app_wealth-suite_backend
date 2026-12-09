@@ -74,6 +74,7 @@ cp deploy/env.local.sh.example deploy/env.local.sh && $EDITOR deploy/env.local.s
 # 1. Powens secrets (once), in the keychain: console → client application (client id/secret), domain name,
 #    then the HMAC auth provider (POST /webhooks/auth, type hmac_signature: its secret_key is shown once).
 for a in domain client-id client-secret webhook-secret; do security add-generic-password -s wealth-suite -a $a -w; done
+#    (where every secret lives, names only: docs/SECRETS.md)
 
 # 2. Client CA for /api (once): key in the keychain, certificate in mtls/client-ca.pem (git-ignored)
 mtls/make-ca.sh

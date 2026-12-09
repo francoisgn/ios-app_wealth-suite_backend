@@ -33,6 +33,7 @@ stack in `compose.yaml` + `Caddyfile`, ops in `deploy/` and `mtls/`. Details: RE
   (`mtls/client-ca.pem`), `.p12`, keys and `secrets.env` are never committed.
 - Secrets: macOS keychain only (services `wealth-suite`, `wealth-suite-mtls-ca`, `wealth-suite-mtls-p12`), pushed
   by `deploy/set-secrets.sh`. Never print them, never log a webhook body or a token.
+  Where each secret lives and under which name (keychain, KeePass archive, host): `docs/SECRETS.md`.
 - Synology DSM quirks: no scp (tar/cat over ssh), `sudo /usr/local/bin/docker{,-compose}`, compose 1.28 (`version:`
   key kept, `-f compose.yaml`, build with the docker CLI), restart Caddy after replacing `src/`.
 - Deploying, network changes (router port-forward, DNS) and Powens console changes need the operator's explicit yes.
