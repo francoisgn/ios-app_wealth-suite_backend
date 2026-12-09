@@ -71,14 +71,11 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
                 return PlainTextResponse("bad gzip\n", status_code=400)
             if len(body) > MAX_GUNZIP:
                 return PlainTextResponse("too large\n", status_code=413)
-        path = request.url.path
-        endpoints = {"path": path}
-        if s.public_base_url:
-            endpoints["url"] = s.public_base_url + path
         candidate = signature.match(
             secret=s.webhook_secret,
             method=request.method,
-            endpoints=endpoints,
+            # #3: Powens signs the request path (every real delivery); the full URL is not accepted
+            endpoints={"path": request.url.path},
             date=request.headers.get("bi-signature-date"),
             bodies={"raw": raw} if body is raw else {"raw": raw, "gunzipped": body},
             signature=request.headers.get("bi-signature"),

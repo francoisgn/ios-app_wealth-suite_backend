@@ -14,7 +14,6 @@ services:
     env_file: ${STACK_ROOT}/secrets.env
     environment:
       DATA_DIR: /data
-      PUBLIC_BASE_URL: https://${PUBLIC_HOST}
     volumes:
       - ${STACK_ROOT}/data:/data
     read_only: true

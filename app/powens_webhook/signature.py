@@ -4,7 +4,8 @@ Powens signs: BASE64(HMAC_SHA256(METHOD + "." + endpoint + "." + date + "." + bo
 (docs.powens.com, integration guide "Webhooks", section Authentication).
 
 The docs do not say whether "endpoint" is the path or the full URL, nor whether a gzip body is signed
-compressed or not: every candidate is tried, each with a constant-time comparison.
+compressed or not. Real deliveries sign the path (#3): the server passes only that endpoint. Every candidate it
+passes is tried, each with a constant-time comparison.
 """
 
 from __future__ import annotations
