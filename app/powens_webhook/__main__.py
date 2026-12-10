@@ -44,7 +44,8 @@ def main(argv: list[str] | None = None) -> int:
         "POWENS_WEBHOOK_SECRET": bool(s.webhook_secret),
         "powens_user": s.user_file.exists(),
     }
-    print(json.dumps({"configured": configured, "store": Store(s.db_path).summary()}, indent=2))
+    store = Store(s.db_path)
+    print(json.dumps({"configured": configured, "store": store.summary(), "counts": store.counts()}, indent=2))
     return 0
 
 

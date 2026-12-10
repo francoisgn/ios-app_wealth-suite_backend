@@ -62,7 +62,8 @@ def test_empty_deleted_keeps_the_account_counted(store, value):
 
 
 def _investment_accounts(store):
-    return {i["id_account"] for i in store.investments()}
+    """Accounts with a live position: one that left stays listed, flagged `deleted` (#18)."""
+    return {i["id_account"] for i in store.investments() if not i["deleted"]}
 
 
 def test_positions_of_a_deleted_account_leave_the_investments(store):
