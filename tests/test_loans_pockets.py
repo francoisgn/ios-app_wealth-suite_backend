@@ -174,7 +174,18 @@ def test_pockets_of_a_position_the_account_no_longer_holds_go(store):
     store.ingest("ACCOUNT_SYNCED", savings(1, [pocket(7, id_investment=100)]), 30)
     other = savings(2, None)
     other["investments"] = [{"id": 101, "id_account": 13, "label": "Autre", "valuation": 10}]
+    # a webhook lists the new positions only (#18): the position it does not name is still held, its pocket too
     store.ingest("ACCOUNT_SYNCED", other, 30)
+    assert [p["id"] for p in store.pockets()] == [7]
+    # the list read from the Powens API is the whole portfolio: position 100 left, its pocket goes
+    store.replace_investments(other["investments"], account=13)
+    assert store.pockets() == []
+
+
+def test_pockets_of_a_position_powens_dates_deleted_go(store):
+    store.ingest("ACCOUNT_SYNCED", savings(1, [pocket(7, id_investment=100)]), 30)
+    gone = {"id": 100, "id_account": 13, "label": "Fonds", "valuation": 10, "deleted": "2026-12-06 08:00:00"}
+    store.replace_investments([gone], account=13)
     assert store.pockets() == []
 
 

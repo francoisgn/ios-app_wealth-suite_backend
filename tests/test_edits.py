@@ -186,6 +186,8 @@ def test_feed_paging(store):
     assert len(page["rows"]) == 1 and page["more"] is True and page["latest"] == feed(store)[-1]["seq"]
     rest = store.user_data(page["next"], 10)
     assert [r["item"] for r in rest["rows"]] == [12] and rest["more"] is False
+    full = store.user_data(0, 2)  # exactly a full page: nothing more
+    assert len(full["rows"]) == 2 and full["more"] is False
 
 
 # --- HTTP
