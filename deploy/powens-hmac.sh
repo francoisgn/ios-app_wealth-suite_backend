@@ -16,6 +16,7 @@ if [ -f deploy/env.local.sh ]; then
   # shellcheck source=/dev/null
   . deploy/env.local.sh # only for KEYCHAIN_SERVICE; the host values are not needed here
 fi
+set +x # env.local.sh is shared with deploy.sh: a set -x left in it must not trace the token and the key
 SERVICE=${KEYCHAIN_SERVICE:-wealth-suite}
 PROVIDER_NAME=wealth-suite
 
@@ -48,6 +49,10 @@ body=${response%$'\n'*}
 unset response
 case $status in
   2??) ;;
+  5??)
+    ko "Powens answered HTTP $status: the provider may have been created; check the Powens console before running again"
+    exit 1
+    ;;
   *)
     ko "Powens answered HTTP $status: nothing created (check the configuration token and the domain)"
     exit 1

@@ -175,9 +175,9 @@ It creates the provider (`POST /2.0/webhooks/auth`, type `hmac_signature`, Beare
 `config.secret_key` straight into `webhook-secret`. Powens shows that key once ("you will not be able to access it
 anymore after this"): the script never prints it and refuses to run if `webhook-secret` already exists.
 
-- HTTP error (wrong token or domain): it prints the status only; nothing is created.
-- No answer (network failure or timeout): the provider may have been created. Check the console before running it
-  again, or a second provider is created.
+- HTTP 4xx (wrong token or domain): it prints the status only; nothing is created.
+- HTTP 5xx, or no answer (network failure or timeout): the provider may have been created. Check the
+  console before running it again, or a second provider is created.
 - Provider created but the keychain write failed: the key is lost. Delete the provider whose id it prints in the
   console, then run it again.
 
