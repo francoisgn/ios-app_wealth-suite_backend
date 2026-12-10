@@ -183,7 +183,8 @@ def test_old_route_unchanged(client):
     post_synced(client)
     got = client.get("/api/transactions", headers=MTLS).json()["transactions"]
     assert [t["id"] for t in got] == [101, 100]
-    assert set(got[0]) == {"id", "id_account", "date", "value", "wording"}
+    # `type` is the one additive field (#18)
+    assert set(got[0]) == {"id", "id_account", "date", "value", "wording", "type"}
 
 
 def test_a_revived_transaction_without_date_value_or_wording_still_comes_back(store):

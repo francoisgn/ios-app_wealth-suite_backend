@@ -1,6 +1,7 @@
 """HTTP app, behind Caddy (see Caddyfile).
 
-- POST /webhook/{EVENT}: public, Powens HMAC signature required.
+- POST /webhook/{EVENT}: public, Powens HMAC signature required. After a stored sync event, once the answer
+  is sent: the full investment list is read from the Powens API, then missing unit-value histories are pulled.
 - /api/*: Caddy only forwards it with a verified client certificate (mTLS) and sets X-Mtls-Subject;
   the app checks that header too (defense in depth: the app port is never published).
 - GET /healthz: container healthcheck, not routed by Caddy.
@@ -13,10 +14,13 @@ import io
 import json
 import logging
 import re
+import threading
 import zlib
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from starlette.applications import Starlette
+from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Route
@@ -24,12 +28,19 @@ from starlette.routing import Route
 from . import signature
 from .config import Settings
 from .powens import PowensClient, PowensError
-from .store import Store
+from .store import Store, UnusableList
 
 log = logging.getLogger("powens_webhook")
+# what happens after the webhook was answered: its own name, one webhook = one line in the parent logger
+follow_log = logging.getLogger("powens_webhook.investments")
 EVENT_RE = re.compile(r"^[A-Z_]{1,64}$")
 MAX_BODY = 64 * 1024 * 1024
 MAX_GUNZIP = 256 * 1024 * 1024
+# an id in a path: ASCII digits only, at most 18 (same rule as `_cursor`)
+ID_RE = re.compile(r"[0-9]{1,18}")
+# one pass of the unit-value backfill stops after this many failed positions (Powens down: do not insist);
+# the next pass starts with the positions this one did not reach (`Store.pending_unitvalues`)
+BACKFILL_MAX_FAILURES = 3
 MAX_EDITS = 500
 MAX_EDITS_BODY = 1024 * 1024
 EDIT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -50,6 +61,38 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
     s = settings or Settings.from_env()
     store = Store(s.db_path)
     powens = client or PowensClient(s)
+    follow_up_lock = threading.Lock()
+
+    def follow_up(event: str, payload: dict) -> None:
+        """After a stored sync webhook: full investment list from the API, then the unit-value backfill.
+
+        The webhook lists are documented as "the new investments that were found"; only the API list tells that
+        a position is gone. Nothing here can fail the webhook: it runs after the answer, errors are logged
+        (route and status, never a body) and everything is tried again after the next sync webhook.
+        """
+        with follow_up_lock:  # one at a time: an older API answer must not land after a newer one
+            if powens.user() is None:
+                follow_log.warning("no Powens user: investments not refreshed after %s", event)
+                return
+            try:
+                if event == "CONNECTION_SYNCED":
+                    conn_id = (payload.get("connection") or {}).get("id")
+                    if isinstance(conn_id, int):
+                        store.replace_investments(powens.investments("connections", conn_id), connection=conn_id)
+                elif isinstance(payload.get("id"), int):
+                    store.replace_investments(powens.investments("accounts", payload["id"]), account=payload["id"])
+            except (PowensError, UnusableList) as e:
+                follow_log.error("investments refresh after %s failed: %s", event, e)
+            failures = 0
+            for inv_id in store.pending_unitvalues():
+                store.unitvalues_attempted(inv_id)
+                try:
+                    store.save_unitvalues(inv_id, powens.investment_unitvalues(inv_id))
+                except PowensError as e:
+                    follow_log.error("unit-value backfill failed: %s", e)
+                    failures += 1
+                    if failures >= BACKFILL_MAX_FAILURES:
+                        break
 
     async def webhook(request: Request) -> PlainTextResponse:
         event = request.path_params["event"]
@@ -100,6 +143,8 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             "stored" if new else "duplicate",
             candidate,
         )
+        if new and event in ("CONNECTION_SYNCED", "ACCOUNT_SYNCED"):
+            return PlainTextResponse("ok\n", background=BackgroundTask(follow_up, event, payload))
         return PlainTextResponse("ok\n")
 
     def require_mtls(request: Request) -> JSONResponse | None:
@@ -127,22 +172,31 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             return JSONResponse({"error": "since must be YYYY-MM-DD"}, status_code=400)
         return JSONResponse({"transactions": store.transactions(since, account, limit)})
 
-    async def api_transactions_feed(request: Request) -> JSONResponse:
+    def history(request: Request, read: Callable[[int, int], dict]) -> JSONResponse:
+        """One page of a history or feed read by cursor: `?after=SEQ&limit=N`."""
         if denied := require_mtls(request):
             return denied
         cursor = _cursor(request)
         if cursor is None:
             return JSONResponse({"error": "after must be 0 or more, limit 1 to 5000"}, status_code=400)
-        return JSONResponse(store.transactions_feed(*cursor))
+        return JSONResponse(read(*cursor))
+
+    async def api_transactions_feed(request: Request) -> JSONResponse:
+        return history(request, store.transactions_feed)
 
     async def api_balance_history(request: Request) -> JSONResponse:
+        return history(request, store.balance_history)
+
+    async def api_investment_history(request: Request) -> JSONResponse:
+        return history(request, store.investment_history)
+
+    async def api_investment_unitvalues(request: Request) -> JSONResponse:
         if denied := require_mtls(request):
             return denied
-        cursor = _cursor(request)
-        if cursor is None:
-            return JSONResponse({"error": "after must be 0 or more, limit 1 to 5000"}, status_code=400)
-        after, limit = cursor
-        return JSONResponse(store.balance_history(after, limit))
+        inv_id = request.path_params["id"]
+        if not ID_RE.fullmatch(inv_id):
+            return JSONResponse({"error": "investment id must be an integer"}, status_code=404)
+        return JSONResponse(store.unitvalues(int(inv_id)))
 
     async def api_edits(request: Request) -> JSONResponse:
         if denied := require_mtls(request):
@@ -184,6 +238,9 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
     async def api_investments(request: Request) -> JSONResponse:
         return require_mtls(request) or JSONResponse({"investments": store.investments()})
 
+    async def api_pockets(request: Request) -> JSONResponse:
+        return require_mtls(request) or JSONResponse({"pockets": store.pockets()})
+
     async def api_webview(request: Request) -> JSONResponse:
         if denied := require_mtls(request):
             return denied
@@ -219,10 +276,13 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
             Route("/api/transactions", api_transactions),
             Route("/api/transactions/feed", api_transactions_feed),
             Route("/api/investments", api_investments),
+            Route("/api/investments/history", api_investment_history),
+            Route("/api/investments/{id}/unitvalues", api_investment_unitvalues),
             Route("/api/balances/history", api_balance_history),
             Route("/api/edits", api_edits, methods=["POST"]),
             Route("/api/user-data", api_user_data),
             Route("/api/user-data/history", api_user_data_history),
+            Route("/api/pockets", api_pockets),
             Route("/api/webview/{flow}", api_webview, methods=["POST"]),
             Route("/api/sync", api_sync, methods=["POST"]),
             Route("/healthz", healthz),

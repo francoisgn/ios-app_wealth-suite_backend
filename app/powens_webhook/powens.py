@@ -20,6 +20,10 @@ class PowensError(RuntimeError):
     pass
 
 
+# docs.powens.com, API design, "Lists pagination": lists are paged, "limit has a maximum value of 1000"
+PAGE_LIMIT = 1000
+
+
 class PowensClient:
     def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None) -> None:
         self.s = settings
@@ -87,6 +91,54 @@ class PowensClient:
         for cid in ids:
             self._check(self.http.put(f"/users/me/connections/{cid}", headers=auth))
         return ids
+
+    # --- investments (docs.powens.com: API reference "Investments", guide "Wealth and loans")
+
+    def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        """GET with the user token. The error names the route and the status only: a body may carry bank data."""
+        try:
+            r = self.http.get(path, params=params, headers={"Authorization": f"Bearer {self._token()}"})
+        except httpx.HTTPError as e:
+            raise PowensError(f"Powens GET {path}: {type(e).__name__}") from None
+        if r.is_error:
+            raise PowensError(f"Powens GET {path}: {r.status_code}")
+        try:
+            return r.json()
+        except ValueError:
+            raise PowensError(f"Powens GET {path}: not JSON") from None
+
+    def _whole_list(self, path: str, key: str) -> list[Any]:
+        """A list that is known to be complete, or an error: callers conclude from what is absent.
+
+        Asks for the largest page; an answer that names a next page, or that fills the page, may be cut short.
+        Following the next link is left out until a real answer shows one (the link is an absolute URL).
+        """
+        data = self._get(path, params={"limit": PAGE_LIMIT})
+        items = data.get(key) if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            # an unreadable answer must never be taken for an empty list
+            raise PowensError(f"Powens GET {path}: unexpected shape")
+        for name in ("_links", "_link"):  # the docs spell it both ways
+            links = data.get(name)
+            if links is not None and not isinstance(links, dict):
+                raise PowensError(f"Powens GET {path}: unexpected shape")
+            if links and links.get("next") is not None:
+                raise PowensError(f"Powens GET {path}: more than one page")
+        if len(items) >= PAGE_LIMIT:
+            raise PowensError(f"Powens GET {path}: more than one page")
+        return items
+
+    def investments(self, scope: str, scope_id: int) -> list[dict[str, Any]]:
+        """Every investment of one account or connection (`scope`: "accounts" or "connections")."""
+        path = f"/users/me/{scope}/{scope_id}/investments"
+        found = self._whole_list(path, "investments")
+        if not all(isinstance(i, dict) and type(i.get("id")) is int for i in found):
+            raise PowensError(f"Powens GET {path}: unexpected shape")
+        return found
+
+    def investment_unitvalues(self, investment_id: int) -> list[dict[str, Any]]:
+        """Unit values Powens kept for one investment since it first collected it (`vdate`, `unitvalue`)."""
+        return self._whole_list(f"/users/me/investments/{investment_id}/history", "investmentvalues")
 
     @staticmethod
     def _check(r: httpx.Response) -> None:

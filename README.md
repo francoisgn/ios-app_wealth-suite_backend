@@ -48,19 +48,74 @@ user, one host, no third-party hosting of bank data.
 
 | Route | Access | What |
 |---|---|---|
-| `POST /webhook/{EVENT}` | public, `BI-Signature` + `BI-Signature-Date` (±5 min) | store the event; `CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED` update the state, others are kept raw |
+| `POST /webhook/{EVENT}` | public, `BI-Signature` + `BI-Signature-Date` (±5 min) | store the event; `CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED` update the state, others are kept raw. After a new `CONNECTION_SYNCED` or `ACCOUNT_SYNCED`, once Powens is answered, the investments of that connection or account are read again from the Powens API ([Investments](#investments)) |
 | `GET /api/summary` | mTLS | net worth per currency, account count, connections and their state, last webhook |
-| `GET /api/accounts` | mTLS | accounts (balance, type, connector); an account Powens marks `deleted` (no longer found at the bank) is reported `disabled` and leaves the net worth and `/api/investments`, its transactions stay; `display` is the Powens flag as sent (true, false or null: hidden in the Powens webview), the app decides, the totals ignore it |
-| `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000 |
+| `GET /api/accounts` | mTLS | accounts (balance, type, connector); an account Powens marks `deleted` (no longer found at the bank) is reported `disabled` and leaves the net worth, its positions are served `deleted` in `/api/investments`, its transactions stay; `display` is the Powens flag as sent (true, false or null: hidden in the Powens webview), the app decides, the totals ignore it; `loan` is `null`, or for a loan account the Powens loan details ([Loans and pockets](#loans-and-pockets)) |
+| `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000; each has `id`, `id_account`, `date`, `value`, `wording` and `type` (the Powens transaction type as received, `null` if absent; Powens may add values, keep a fallback) |
 | `GET /api/transactions/feed?after=SEQ&limit=N` | mTLS | every insert, change or delete of a transaction, oldest first: one row per transaction id at its last change (`seq`, `id`, `id_account`, `date`, `value`, `wording`, `type`, `coming`, `deleted`); `type` is the Powens TransactionType or null (e.g. `summary_card`, the monthly debit of a deferred card; unknown values passed through), `coming` is true while not yet posted; a deleted one (account or connection gone, or the transaction removed from the bank) comes back with `deleted: true` and no date, value, wording or type; an identical re-send by Powens moves nothing; same cursor contract as `/api/balances/history` (the phone keeps its copy of the transactions from it) |
-| `GET /api/investments` | mTLS | positions (ISIN, quantity, valuation, diff) |
+| `GET /api/investments` | mTLS | every position stored, with its last known values: `id`, `id_account`, `label`, `code` (ISIN), `quantity`, `unitvalue`, `valuation`, `diff`, `unitprice` (buy price of one unit), `vdate` (value date), `asset_category` (free text, `null` unless Powens provides it), `deleted` and `deleted_at`. A position that was sold or vanished **stays in the list** with `deleted: true` and `deleted_at` (UTC time this backend first saw it gone, else `null`): the app filters, a deleted position is never a live one. Its `id_account` may name an account that is disabled or no longer listed ([Investments](#investments)) |
+| `GET /api/investments/history?after=SEQ&limit=N` | mTLS | position observations (one per change of quantity, unitprice, unitvalue, valuation or deleted, never deleted), oldest first, same contract as `/api/balances/history` (`rows`, `next`, `more`, `latest`, `limit` 1 to 5000, default 1000, else 400). A row: `seq`, `id_investment`, `id_account`, `observed_at`, `vdate`, `code`, `label`, `quantity`, `unitprice`, `unitvalue`, `valuation`, `currency` (the account's), `asset_category`, `deleted` ([Investments](#investments)) |
+| `GET /api/investments/{id}/unitvalues` | mTLS | unit values Powens held before this backend first saw the position: `id_investment`, `backfilled` (`false` until the one-time pull succeeded) and `unitvalues` (`vdate`, `unitvalue`, oldest first). An unknown id answers an empty list, a malformed one 404 |
 | `GET /api/balances/history?after=SEQ&limit=N` | mTLS | balance observations (one per change of balance, currency, type or disabled, never deleted), oldest first, `limit` 1 to 5000 (default 1000, else 400); returns `rows`, `next` (cursor), `more` and `latest` (highest seq: a cursor above it means a restored database, pull again from 0). The app computes days, totals and changes |
+| `GET /api/pockets` | mTLS | employee-savings pockets (`id`, `id_investment`, `id_account`, `label`, `quantity`, `value`, `condition`, `availability_date`) of the accounts in the totals ([Loans and pockets](#loans-and-pockets)) |
 | `POST /api/edits` | mTLS | the phone's edits, replayed from its offline queue: `{"edits": [{id, kind, item, field, op: set\|clear, value, made_at}]}`, at most 500 and 1 MiB; one result per edit (`applied`, `duplicate` on replay, `rejected` with a reason, also when an id comes back with other content), applied in order; a `set` pins the field (source `iphone`), `clear` unpins it; every change traced. Editable, each written whole so it is never incoherent: `account.assignment` `{owner, share}` (`me` 100, `partner` 0, `joint` strictly between) and `manual.data` (an asset or liability the banks do not see, item = a client id: `{type, label, currency, value, owner, share, as_of, mortgage?: {rate, monthly_payment, end_date}}`); `as_of` and `made_at` may be up to one day ahead of UTC (a user east of UTC just after midnight) |
 | `GET /api/user-data?after=SEQ&limit=N` | mTLS | current values of the edited fields, changed after the cursor; same contract as `/api/balances/history` (the app's offline queue: [ios-app_wealth-suite#18](https://github.com/francoisgn/ios-app_wealth-suite/issues/18)) |
 | `GET /api/user-data/history?after=SEQ&limit=N` | mTLS | every change of every edited field (value, actor, `made_at`), oldest first: the phone builds value histories (manual items) from it; same cursor contract |
 | `POST /api/webview/{connect,reconnect,manage}` | mTLS | Powens webview URL with a single-use code (`reconnect` needs `?connection_id=`) |
 | `POST /api/sync` | mTLS | asks Powens to refresh every connection (data comes back by webhook) |
 | `GET /healthz` | container only | liveness |
+
+### Investments
+
+- **History**: `investment_history` gets a row each time a position's quantity, unit price, unit value, valuation
+  or deleted flag changes; `vdate`, `code`, `label`, `asset_category` and the account's currency are copied along
+  (a change of those alone writes nothing). Rows are never deleted. At the first start of this version, each
+  position already stored gets its first row (schema version 2 in SQLite's `user_version`, after version 1, the
+  transactions feed with `type` and `coming`: a database of any earlier version is brought up in order when it
+  is opened, nothing is dropped). A position the previous version kept for an account out of the totals enters
+  the history `deleted`.
+- **`deleted: true`** in a history row means the position is gone: Powens gave it a deletion date, its account was
+  disabled or its connection deleted, or the full list read from the API no longer holds it. The row repeats the
+  last known values. A position that comes back gets a new row with `deleted: false`.
+- **Gone positions stay in `/api/investments`** (operator decision, 2026-12-08, recorded here: this repository
+  has no `docs/DECISIONS.md`): a position is never removed from the current state, it is served with
+  `deleted: true`, its last known values and `deleted_at`, the `observed_at` of the history row that first
+  marked it gone (a later change of a deleted position does not move it). The flag comes from the history, so
+  both routes always agree. The list only grows; a client that wants the live portfolio keeps
+  `deleted: false`. Positions that an earlier version had already removed are not restored, and one stored
+  with a Powens deletion date before this version gets the first start of this version as `deleted_at`.
+- **A disabled account has no live position**: Powens deletes the investments of a disabled account
+  ([bank accounts](https://docs.powens.com/api-reference/products/data-aggregation/bank-accounts)), so a sync
+  payload whose account is `disabled`, or `deleted` (no longer found at the bank, out of the totals), marks its
+  positions deleted, whatever it lists. A list item without an
+  integer `id` is skipped in a webhook and refuses a list read from the API.
+- **Webhook lists are not the whole portfolio**: Powens documents `investments` in `CONNECTION_SYNCED` and
+  `ACCOUNT_SYNCED` as "the new investments that were found"
+  ([connections](https://docs.powens.com/api-reference/user-connections/connections),
+  [bank accounts](https://docs.powens.com/api-reference/products/data-aggregation/bank-accounts)), so a position
+  missing from a webhook is kept. After each new sync webhook the backend reads
+  `GET /users/me/connections/{id}/investments` or `GET /users/me/accounts/{id}/investments`
+  ([investments](https://docs.powens.com/api-reference/products/wealth-aggregation/investments)) and only a
+  position missing from that list is marked deleted. Whether these lists return positions with a deletion date is
+  not documented: both cases are handled, to be confirmed on the first real delivery (#18).
+- **Only a complete list proves an absence**: Powens lists are paginated
+  ([API design](https://docs.powens.com/api-reference/overview/api-design), `limit` at most 1000). The backend
+  asks for `limit=1000` and refuses an answer that names a next page or holds 1000 items; next pages are not
+  followed. A list is also refused when one of its positions cannot be filed under an account (in a
+  connection's list: no integer `id_account`; in an account's list: another account's id, a missing one being
+  that account). A refused list changes nothing and is logged.
+- **Unit values before the first sight**: for each live position, `GET /users/me/investments/{id}/history`
+  ([wealth guide](https://docs.powens.com/documentation/integration-guides/wealth-and-loans)) is pulled once and
+  served by `/api/investments/{id}/unitvalues`. Powens keeps these from its own first collection, often one month
+  deep, sometimes a single day. A failed pull is tried again after the next sync webhook: a pass stops after
+  three failures, and the next one starts with the positions never tried, then those tried longest ago. A
+  history of 1000 values or more, or in several pages, is refused like the lists above. Values after the first
+  sight are in the history rows (`vdate`, `unitvalue`).
+- A Powens call that fails never fails the webhook: the state from the webhook is kept, the failure is logged
+  with the route and the status only.
+- `python -m powens_webhook status` prints counts (`counts`): `investments` (positions stored, gone ones
+  included) should equal `investment_history_positions`; `investment_history_live_positions` counts those not
+  deleted.
 
 ## Run your own
 
@@ -178,6 +233,30 @@ its accounts still reach the webhooks, but the app cannot manage them. Add banks
 | Personal use of a sandbox with real bank accounts | not documented in the docs: it works on this install (operator observation), what Powens permits is not sourced | open question for Powens |
 | Production domain | not offered in the console of this account ("contact sales"): production goes through Powens sales (operator observation, 2026-12-09) | operator observation |
 
+### Loans and pockets
+
+Both come from what the sync webhooks already carry: the backend makes no extra call to Powens for them.
+
+- **`loan`** in `/api/accounts`: the *Loan* object of the Powens
+  [BankAccount](https://docs.powens.com/api-reference/products/data-aggregation/bank-accounts) ("For `loan`
+  accounts, the loan details"), with every documented field as sent, `null` when Powens did not send it:
+  `total_amount`, `available_amount`, `used_amount`, `subscription_date`, `maturity_date`, `start_repayment_date`,
+  `deferred`, `next_payment_amount`, `next_payment_date`, `rate`, `nb_payments_left`, `nb_payments_done`,
+  `nb_payments_total`, `last_payment_amount`, `last_payment_date`, `account_label`, `insurance_label`,
+  `insurance_amount`, `insurance_rate` (between 0 and 1), `duration` (months), `type` (`mortgage`,
+  `consumercredit`, `revolvingcredit` or `loan`). An account without a loan object has `"loan": null`. The
+  amortisation schedule is not served (#25).
+- **`/api/pockets`**: `{"pockets": [...]}`, ordered by account, position and id. The fields are those of the Powens
+  [Pocket](https://docs.powens.com/api-reference/products/wealth-aggregation/pockets) object; `condition` is
+  `unknown`, `date`, `acquired`, `available` or `retirement`, served as sent (Powens may add values: keep a
+  fallback), `availability_date` is a date or `null`. Pockets arrive in `investments[].pockets` of the sync
+  webhooks, documented as "the new pockets that were found": a pocket is kept until Powens sends it with a
+  `deleted` date, its account is disabled or its connection is deleted. A pocket that vanishes at the bank without
+  such a message stays listed (reading the full list from the Powens API is left to #25). Pockets of an account
+  out of the totals (`disabled`) are not listed. Pockets dropped with a disabled account come back only when Powens sends them again; those of a position the
+  account no longer holds (absent from the full list read from the Powens API, or dated `deleted` in it) go with it. After an upgrade, the first start fills the list from the latest stored payload
+  of each position only.
+
 ### Migrating an existing install
 
 From an install made before the `wealth-suite` names (other compose project, stack directory or keychain service):
@@ -193,7 +272,8 @@ python3 -m venv .venv && .venv/bin/pip install -r app/requirements-dev.txt && .v
 pre-commit run --all-files   # what CI runs: ruff, pytest, ShellCheck, hadolint, actionlint, zizmor, gitleaks
 ```
 
-Everything is tested offline (`tests/`): signature, idempotency, state updates, mTLS header checks.
+Everything is tested offline (`tests/`): signature, idempotency, state updates, balance and investment history,
+schema versions, loans and pockets, Powens calls (mock transport), mTLS header checks.
 
 ## Security notes
 
