@@ -400,3 +400,36 @@ def test_api_round_trip(client):
 def test_no_budget_route(client):
     """`budget.compute`: the phone computes; the backend serves no derived figure."""
     assert client.get("/api/budget?month=2026-12", headers=MTLS).status_code == 404
+
+
+# --- review round 1 (PR #48)
+
+
+def test_a_batch_is_applied_in_order(store):
+    """Each edit sees the state left by the edits before it in the same batch."""
+    created = store.apply_edits(
+        [
+            cat("p", "home", {"label": "Home", "kind": "spending"}),
+            cat("c", "rent", {"label": "Rent", "kind": "spending", "parent": "home"}),
+            budget("b", "rent", BUDGET),
+            tx("t", 101, "rent"),
+        ]
+    )
+    assert [r["status"] for r in created] == ["applied"] * 4
+    # the parent cannot go while its child, budget and pin hold it; they go first, in the same batch
+    deleted = store.apply_edits(
+        [
+            tx("t-", 101, op="clear"),
+            budget("b-", "rent", op="clear"),
+            cat("c-", "rent", op="clear"),
+            cat("p-", "home", op="clear"),
+        ]
+    )
+    assert [r["status"] for r in deleted] == ["applied"] * 4
+    got = current(store)
+    assert got[("category", "home")][0] is None and got[("category", "rent")][0] is None
+
+
+def test_budget_amount_has_an_upper_bound(store):
+    assert store.apply_edits([budget("ok", "food", BUDGET | {"amount": 10**12})])[0]["status"] == "applied"
+    assert store.apply_edits([budget("big", "food", BUDGET | {"amount": 10**12 + 1})]) == [rejected("big", "bad value")]

@@ -104,7 +104,7 @@ not there yet ([#5](https://github.com/francoisgn/ios-app_wealth-suite_backend/i
 
 | Kind and field | Item | Value (written whole) |
 |---|---|---|
-| `category.data` | a client id (1 to 64 of `A-Z a-z 0-9 _ -`) | `{label, kind: spending\|income, parent?}`: `parent` is the id of a top-level category, absent on a top-level one. Two levels at most. Writing it again renames or moves it, the id stays |
+| `category.data` | a client id (1 to 64 of `A-Z a-z 0-9 _ -`) | `{label, kind: spending\|income, parent?}`: `parent` is the id of a top-level category, absent on a top-level one (`"parent": null` is refused as `bad value`). Two levels at most. Writing it again renames or moves it, the id stays |
 | `transaction.category` | a transaction id | a category id. A `set` pins it (source `iphone`): no rule will change it; `clear` unpins it |
 | `budget.data` | a category id | `{amount, currency, rollover}`: one standing monthly amount (0 or more), a three-letter currency, `rollover` true or false. A change applies from the month it is made in: the amounts of the past months are in `/api/user-data/history` (each change with its `made_at`). `clear` removes the budget |
 
