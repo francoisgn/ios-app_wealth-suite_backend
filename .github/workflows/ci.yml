@@ -4,12 +4,12 @@ name: CI
 # secrets. Linux only, a few minutes per run.
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
 
 permissions: {}
 
-# A new push to a PR cancels its previous run; runs on main are never cancelled.
+# A new push to a PR cancels its previous run; runs on main or master are never cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
