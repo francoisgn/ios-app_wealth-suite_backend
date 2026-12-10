@@ -509,7 +509,8 @@ class Store:
                     continue
                 reason = _edit_error(db, e)
                 if reason:
-                    results.append({"id": e["id"], "status": "rejected", "reason": reason})
+                    refusal = reason if isinstance(reason, dict) else {"reason": reason}
+                    results.append({"id": e["id"], "status": "rejected"} | refusal)
                     continue
                 notes = _apply_edit(db, e)
                 db.execute(
@@ -966,23 +967,134 @@ def _rule_notes(db: sqlite3.Connection, v: dict[str, Any]) -> list[str]:
     return [f"{pinned} account{'s' if pinned > 1 else ''} pinned, not changed"] if pinned else []
 
 
+# --- categories, the manual category of a transaction, budgets (#5 lot 1). Stored and served, never computed
+# (`budget.compute`, `category.model`, `budget.model`, app repository docs/DECISIONS.md): the phone does the sums.
+
+CATEGORY_KINDS = ("spending", "income")
+Refusal = str | dict[str, Any]  # a reason, or {"reason": ..., and what the phone needs to act on it}
+
+
+def _client_id(v: Any) -> bool:
+    return isinstance(v, str) and ITEM_ID_RE.fullmatch(v) is not None
+
+
+def _category_data(v: Any) -> str | None:
+    """A category, always whole: `{label, kind, parent?}`; `parent` is absent on a top-level category."""
+    if err := _keys_error(v, {"label", "kind"}, frozenset({"parent"})):
+        return err
+    if not _label_ok(v["label"]) or not isinstance(v["kind"], str) or v["kind"] not in CATEGORY_KINDS:
+        return "bad value"
+    if "parent" in v and not _client_id(v["parent"]):
+        return "bad value"
+    return None
+
+
+def _transaction_category(v: Any) -> str | None:
+    return None if _client_id(v) else "bad value"
+
+
+def _budget_data(v: Any) -> str | None:
+    """A standing monthly amount for a category, always whole; its past amounts are the trace (edit_log)."""
+    if err := _keys_error(v, {"amount", "currency", "rollover"}):
+        return err
+    if (
+        not _is_number(v["amount"])
+        or not 0 <= v["amount"] <= MAX_AMOUNT
+        or not isinstance(v["currency"], str)
+        or not CURRENCY_RE.fullmatch(v["currency"])
+        or not isinstance(v["rollover"], bool)
+    ):
+        return "bad value"
+    return None
+
+
+def _categories(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """The categories that exist (set and not deleted), by id."""
+    got = db.execute(
+        "SELECT item, value FROM user_data WHERE kind = 'category' AND field = 'data' AND value IS NOT NULL"
+    ).fetchall()
+    return {json.loads(r["item"]): json.loads(r["value"]) for r in got}
+
+
+def _category_use(db: sqlite3.Connection, item: str) -> dict[str, int]:
+    """What still refers to a category. A transaction the bank removed is not counted: the phone can no longer
+    edit it, so it would block the deletion for ever (its pin is dropped with the category, `_apply_edit`)."""
+    transactions = db.execute(
+        "SELECT COUNT(*) FROM user_data u JOIN transactions t ON t.id = CAST(u.item AS INTEGER)"
+        " WHERE u.kind = 'transaction' AND u.field = 'category' AND u.value = ?",
+        (json.dumps(item),),
+    ).fetchone()[0]
+    budgets = db.execute(
+        "SELECT COUNT(*) FROM user_data WHERE kind = 'budget' AND field = 'data' AND item = ? AND value IS NOT NULL",
+        (json.dumps(item),),
+    ).fetchone()[0]
+    children = sum(1 for c in _categories(db).values() if c.get("parent") == item)
+    return {"transactions": transactions, "children": children, "budgets": budgets}
+
+
+def _category_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal | None:
+    """Two levels at most, and no deletion while in use (`category.model`)."""
+    item = e["item"]
+    if e["op"] == "clear":
+        use = _category_use(db, item)
+        return {"reason": "category in use", "in_use": use} if any(use.values()) else None
+    parent = e["value"].get("parent")
+    if parent is None:
+        return None
+    if parent == item:
+        return "parent is the category itself"
+    categories = _categories(db)
+    if parent not in categories:
+        return "unknown parent"
+    if "parent" in categories[parent]:
+        return "parent is itself a child"
+    if any(c.get("parent") == item for c in categories.values()):
+        return "more than two levels"
+    return None
+
+
+def _transaction_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal | None:
+    return "unknown category" if e["op"] == "set" and e["value"] not in _categories(db) else None
+
+
+def _budget_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal | None:
+    return "unknown category" if e["op"] == "set" and e["item"] not in _categories(db) else None
+
+
+def _sqlite_id(item: Any) -> bool:
+    return isinstance(item, int) and not isinstance(item, bool) and item in SQLITE_INT
+
+
 # kind -> field -> check (None when the value is valid, else the reason); written whole, so never incoherent
 EDITABLE: dict[str, dict[str, Any]] = {
     "account": {"assignment": _account_assignment},
     "manual": {"data": _manual_data},
     "rule": {"data": _rule_data},
+    "category": {"data": _category_data},
+    "transaction": {"category": _transaction_category},
+    "budget": {"data": _budget_data},
+}
+# kind -> check of an otherwise valid edit against the host's state (None, or the refusal)
+STATE_CHECK: dict[str, Any] = {
+    "rule": lambda db, e: _rule_error(db, e["item"], e["value"]) if e["op"] == "set" else None,
+    "category": _category_error,
+    "transaction": _transaction_error,
+    "budget": _budget_error,
 }
 SQLITE_INT = range(-(2**63), 2**63)
 ITEM_EXISTS = {
     "account": lambda db, item: (
-        isinstance(item, int)
-        and not isinstance(item, bool)
-        and item in SQLITE_INT
-        and db.execute("SELECT 1 FROM accounts WHERE id = ?", (item,)).fetchone() is not None
+        _sqlite_id(item) and db.execute("SELECT 1 FROM accounts WHERE id = ?", (item,)).fetchone() is not None
+    ),
+    "transaction": lambda db, item: (
+        _sqlite_id(item) and db.execute("SELECT 1 FROM transactions WHERE id = ?", (item,)).fetchone() is not None
     ),
     # created by the phone: any well-formed client id
-    "manual": lambda db, item: isinstance(item, str) and ITEM_ID_RE.fullmatch(item) is not None,
-    "rule": lambda db, item: isinstance(item, str) and ITEM_ID_RE.fullmatch(item) is not None,
+    "manual": lambda db, item: _client_id(item),
+    "rule": lambda db, item: _client_id(item),
+    "category": lambda db, item: _client_id(item),
+    # a budget is named by its category: a well-formed id here, the category itself checked on a set (STATE_CHECK)
+    "budget": lambda db, item: _client_id(item),
 }
 
 
@@ -1001,7 +1113,7 @@ def _canonical(value: Any) -> Any:
     return int(value) if isinstance(value, float) and value.is_integer() else value
 
 
-def _edit_error(db: sqlite3.Connection, e: dict[str, Any]) -> str | None:
+def _edit_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal | None:
     op, kind, field = e.get("op"), e.get("kind"), e.get("field")
     if not isinstance(op, str) or op not in ("set", "clear"):
         return "bad op"
@@ -1020,9 +1132,8 @@ def _edit_error(db: sqlite3.Connection, e: dict[str, Any]) -> str | None:
             return "bad made_at"
     except ValueError:  # e.g. month 13
         return "bad made_at"
-    if e["kind"] == "rule" and e["op"] == "set":
-        return _rule_error(db, e["item"], e["value"])
-    return None
+    state_check = STATE_CHECK.get(e["kind"])
+    return state_check(db, e) if state_check else None
 
 
 def _apply_edit(db: sqlite3.Connection, e: dict[str, Any]) -> list[str]:
@@ -1038,6 +1149,15 @@ def _apply_edit(db: sqlite3.Connection, e: dict[str, Any]) -> list[str]:
     if e["kind"] == "account" and e["op"] == "clear":
         # the pin is gone: the rules apply to this account again
         _assign_by_rules(db, [e["item"]], e["id"])
+    if e["kind"] == "category" and e["op"] == "clear":
+        # what is left on it are pins of transactions the bank removed (`_category_use`): dropped with it, so that
+        # none names a deleted category if Powens sends the transaction again
+        got = db.execute(
+            "SELECT item FROM user_data WHERE kind = 'transaction' AND field = 'category' AND value = ?",
+            (json.dumps(e["item"]),),
+        ).fetchall()
+        for row in got:
+            _write(db, ("transaction", row["item"], "category"), None, None, "backend", e["id"], e["made_at"])
     return []
 
 

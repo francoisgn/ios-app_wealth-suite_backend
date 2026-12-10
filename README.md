@@ -58,9 +58,9 @@ user, one host, no third-party hosting of bank data.
 | `GET /api/investments/{id}/unitvalues` | mTLS | unit values Powens held before this backend first saw the position: `id_investment`, `backfilled` (`false` until the one-time pull succeeded) and `unitvalues` (`vdate`, `unitvalue`, oldest first). An unknown id answers an empty list, a malformed one 404 |
 | `GET /api/balances/history?after=SEQ&limit=N` | mTLS | balance observations (one per change of balance, currency, type or disabled, never deleted), oldest first, `limit` 1 to 5000 (default 1000, else 400); returns `rows`, `next` (cursor), `more` and `latest` (highest seq: a cursor above it means a restored database, pull again from 0). The app computes days, totals and changes |
 | `GET /api/pockets` | mTLS | employee-savings pockets (`id`, `id_investment`, `id_account`, `label`, `quantity`, `value`, `condition`, `availability_date`) of the accounts in the totals ([Loans and pockets](#loans-and-pockets)) |
-| `POST /api/edits` | mTLS | the phone's edits, replayed from its offline queue: `{"edits": [{id, kind, item, field, op: set\|clear, value, made_at}]}`, at most 500 and 1 MiB; one result per edit (`applied`, `duplicate` on replay, `rejected` with a reason, also when an id comes back with other content), applied in order; a `set` pins the field (source `iphone`), `clear` unpins it; every change traced. Editable, each written whole so it is never incoherent: `account.assignment` `{owner, share}` (`me` 100, `partner` 0, `joint` strictly between), `rule.data` (an owner rule, below) and `manual.data` (an asset or liability the banks do not see, item = a client id: `{type, label, currency, value, owner, share, as_of, mortgage?: {rate, monthly_payment, end_date}}` (`rate` = nominal yearly rate in percent, 3.5 = 3.5 %); `as_of` and `made_at` may be up to one day ahead of UTC (a user east of UTC just after midnight) |
-| `GET /api/user-data?after=SEQ&limit=N` | mTLS | current values of the edited fields and of the account assignments made by a rule (source `rule`), changed after the cursor; same contract as `/api/balances/history` (the app's offline queue: [ios-app_wealth-suite#18](https://github.com/francoisgn/ios-app_wealth-suite/issues/18)) |
-| `GET /api/user-data/history?after=SEQ&limit=N` | mTLS | every change of every edited field (value, actor, `made_at`), oldest first: the phone builds value histories (manual items) from it; same cursor contract |
+| `POST /api/edits` | mTLS | the phone's edits, replayed from its offline queue: `{"edits": [{id, kind, item, field, op: set\|clear, value, made_at}]}`, at most 500 and 1 MiB; one result per edit (`applied`, `duplicate` on replay, `rejected` with a `reason`, also when an id comes back with other content), applied in order; a `set` pins the field (source `iphone`), `clear` unpins it; every change traced. Editable, each written whole so it is never incoherent: `account.assignment` `{owner, share}` (`me` 100, `partner` 0, `joint` strictly between), `rule.data` (an owner rule, below), `category.data`, `transaction.category` and `budget.data` ([Categories and budgets](#categories-and-budgets)) and `manual.data` (an asset or liability the banks do not see, item = a client id: `{type, label, currency, value, owner, share, as_of, mortgage?: {rate, monthly_payment, end_date}}` (`rate` = nominal yearly rate in percent, 3.5 = 3.5 %)); `as_of` and `made_at` may be up to one day ahead of UTC (a user east of UTC just after midnight) |
+| `GET /api/user-data?after=SEQ&limit=N` | mTLS | current values of the edited fields (assignments, manual items, rules, categories, transaction categories, budgets) and of the account assignments made by a rule (source `rule`), changed after the cursor; a cleared or deleted one comes back with a `null` value; same contract as `/api/balances/history` (the app's offline queue: [ios-app_wealth-suite#18](https://github.com/francoisgn/ios-app_wealth-suite/issues/18)) |
+| `GET /api/user-data/history?after=SEQ&limit=N` | mTLS | every change of every edited field (value, actor, `made_at`), oldest first: the phone builds value histories (manual items, the amount a budget had in a past month) from it; same cursor contract |
 | `POST /api/webview/{connect,reconnect,manage}` | mTLS | Powens webview URL with a single-use code (`reconnect` needs `?connection_id=`) |
 | `POST /api/sync` | mTLS | asks Powens to refresh every connection (data comes back by webhook) |
 | `GET /healthz` | container only | liveness |
@@ -94,6 +94,35 @@ the account name (case ignored). `op: clear` removes the rule.
 An accepted rule may come back with `notes`: `matches 0 accounts` (kept for accounts to come) or
 `n accounts pinned, not changed`. An overlap that appears later (an account renamed so that two rules with different
 outcomes match it) leaves the account unassigned: never a guess.
+
+### Categories and budgets
+
+The backend stores the user's categories, the category chosen by hand for a transaction and the budgets, for the
+whole history, and serves them back by `GET /api/user-data`. **It computes nothing**: no spending per category, no
+remaining budget, no `/api/budget`; the phone does the sums from its copy of the transactions. Category rules are
+not there yet ([#5](https://github.com/francoisgn/ios-app_wealth-suite_backend/issues/5), lot 2).
+
+| Kind and field | Item | Value (written whole) |
+|---|---|---|
+| `category.data` | a client id (1 to 64 of `A-Z a-z 0-9 _ -`) | `{label, kind: spending\|income, parent?}`: `parent` is the id of a top-level category, absent on a top-level one (`"parent": null` is refused as `bad value`). Two levels at most. Writing it again renames or moves it, the id stays |
+| `transaction.category` | a transaction id | a category id. A `set` pins it (source `iphone`): no rule will change it; `clear` unpins it |
+| `budget.data` | a category id | `{amount, currency, rollover}`: one standing monthly amount (0 or more), a three-letter currency, `rollover` true or false. A change applies from the month it is made in: the amounts of the past months are in `/api/user-data/history` (each change with its `made_at`). `clear` removes the budget |
+
+| Refused | Reason |
+|---|---|
+| a label that is empty, blank or over 100 characters, a kind other than `spending` / `income`, a parent or a category that is not a well-formed id, an amount that is negative or not a number, a malformed currency, a `rollover` that is not a boolean | `bad value` (`missing key`, `unknown key` for the shape) |
+| a parent that does not exist (or was deleted) | `unknown parent` |
+| a parent that has a parent itself | `parent is itself a child` |
+| a parent given to a category that has children | `more than two levels` |
+| a category that is its own parent | `parent is the category itself` |
+| a transaction or a budget on a category that does not exist | `unknown category` |
+| a transaction this backend does not hold (never seen, or removed by the bank) | `unknown item` |
+| `clear` of a category that a transaction, a child category or a budget still uses | `category in use`, with `in_use: {transactions, children, budgets}` (how many of each) |
+
+A category in use is never deleted: the app lists what uses it (it holds the same data), moves the transactions
+and the children elsewhere, removes the budget, then sends the deletion again (the same edit id is accepted once
+it applies). A transaction the bank removed does not count and cannot be edited any more: its pin is dropped with
+the category (actor `backend` in the trace). Deleting a category that does not exist is applied and writes nothing.
 
 ### Investments
 
