@@ -565,10 +565,15 @@ class Store:
                 " WHERE disabled = 0 GROUP BY currency"
             ).fetchall()
             last = db.execute("SELECT MAX(received_at) FROM events").fetchone()[0]
+            oldest = db.execute(
+                "SELECT MIN(f.date) FROM transaction_feed f JOIN accounts a ON a.id = f.id_account"
+                " WHERE f.deleted = 0 AND a.disabled = 0 AND f.date IS NOT NULL"
+            ).fetchone()[0]
         return {
             "net_worth": {r["currency"] or "?": round(r["total"] or 0, 2) for r in totals},
             "accounts": sum(r["accounts"] for r in totals),
             "last_webhook_at": last,
+            "oldest_transaction_date": oldest,
         }
 
 
