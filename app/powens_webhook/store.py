@@ -1262,6 +1262,9 @@ def _upsert_account(db: sqlite3.Connection, acc: dict[str, Any]) -> None:
     for inv in acc.get("investments") or []:
         if isinstance(inv, dict) and type(inv.get("id")) is int:  # not a JSON true, which SQLite would store as 1
             _upsert_investment(db, inv, inv.get("id_account", acc["id"]))
+            if inv.get("deleted"):
+                # pockets follow their position (#45), as on the API list path (`replace_investments`)
+                db.execute("DELETE FROM pockets WHERE id_investment = ?", (inv["id"],))
 
 
 def _delete_connection(db: sqlite3.Connection, conn_id: int) -> None:

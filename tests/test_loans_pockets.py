@@ -189,6 +189,22 @@ def test_pockets_of_a_position_powens_dates_deleted_go(store):
     assert store.pockets() == []
 
 
+def test_pockets_of_a_position_a_webhook_dates_deleted_go(store):
+    # same rule as the API list (#45): the position is served deleted, so its pockets are not served
+    store.ingest("ACCOUNT_SYNCED", savings(1, [pocket(7, id_investment=100)]), 30)
+    gone = {"id": 100, "id_account": 13, "label": "Fonds", "valuation": 10, "deleted": "2026-12-06 08:00:00"}
+    payload = savings(2, None)
+    payload["investments"] = [gone]
+    store.ingest("ACCOUNT_SYNCED", payload, 30)
+    assert [i["deleted"] for i in store.investments() if i["id"] == 100] == [True]
+    assert store.pockets() == []
+    # a pocket the same webhook carries for that position is not kept either
+    payload = savings(3, None)
+    payload["investments"] = [gone | {"pockets": [pocket(8, id_investment=100)]}]
+    store.ingest("ACCOUNT_SYNCED", payload, 30)
+    assert store.pockets() == []
+
+
 def test_a_pocket_powens_dates_deleted_leaves(store):
     store.ingest("ACCOUNT_SYNCED", savings(1, [pocket(), pocket(5001)]), 30)
     store.ingest("ACCOUNT_SYNCED", savings(2, [pocket(deleted="2026-12-07")]), 30)
