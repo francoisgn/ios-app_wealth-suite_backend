@@ -511,11 +511,11 @@ class Store:
                 if reason:
                     results.append({"id": e["id"], "status": "rejected", "reason": reason})
                     continue
-                _apply_edit(db, e)
+                notes = _apply_edit(db, e)
                 db.execute(
                     "INSERT INTO applied_edits (id, digest, applied_at) VALUES (?, ?, ?)", (e["id"], digest, _now())
                 )
-                results.append({"id": e["id"], "status": "applied"})
+                results.append({"id": e["id"], "status": "applied"} | ({"notes": notes} if notes else {}))
         return results
 
     def user_data(self, after: int, limit: int) -> dict[str, Any]:
@@ -838,10 +838,134 @@ def _manual_data(v: Any) -> str | None:
     return None
 
 
+# --- owner assignment rules (#4): criteria on an account -> owner and share. An incoherent rule is never accepted
+# (`backend.rules`, app repository docs/DECISIONS.md); no order between rules, an overlap is refused, not resolved.
+
+RULE_CRITERIA = frozenset({"connector", "iban", "name"})
+IBAN_RE = re.compile(r"[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}")
+Criteria = tuple[str | None, str | None, str | None]  # connector, IBAN, name: None when the rule does not use it
+Outcome = tuple[str, int | float]  # owner, share
+
+
+def _iban(v: str | None) -> str | None:
+    """As compared: no whitespace, upper case."""
+    return "".join(v.split()).upper() if isinstance(v, str) else None
+
+
+def _criteria(match: dict[str, str]) -> Criteria:
+    """A rule's criteria as compared: connector as is, IBAN normalised, name without case or outer spaces."""
+    name = match.get("name")
+    return (match.get("connector"), _iban(match.get("iban")), None if name is None else name.strip().casefold())
+
+
+def _rule_data(v: Any) -> str | None:
+    """A rule, always whole: {match: {connector?, iban?, name?}, owner, share}. Checks that need no other rule."""
+    if err := _keys_error(v, {"match", "owner", "share"}):
+        return err
+    match = v["match"]
+    if not isinstance(match, dict):
+        return "bad value"
+    if set(match) - RULE_CRITERIA:
+        return "unknown key"
+    if any(not isinstance(x, str) or len(x) > 100 for x in match.values()):
+        return "bad value"
+    if err := _assignment_error(v):
+        return err
+    connector, iban, name = _criteria(match)
+    # no criterion, or one that every account satisfies (an account name always contains the empty string)
+    if not match or name == "":
+        return "rule matches every account"
+    if connector == "" or (iban is not None and not IBAN_RE.fullmatch(iban)):
+        return "bad value"
+    return None
+
+
+def _rules(db: sqlite3.Connection) -> dict[str, tuple[Criteria, Outcome]]:
+    """The rules in force, by id (sorted: a refusal names the same rule on every run)."""
+    got = db.execute("SELECT item, value FROM user_data WHERE kind = 'rule' AND field = 'data' AND value IS NOT NULL")
+    rules = {}
+    for r in got.fetchall():
+        v = json.loads(r["value"])
+        rules[json.loads(r["item"])] = (_criteria(v["match"]), (v["owner"], v["share"]))
+    return dict(sorted(rules.items()))
+
+
+def _rule_accounts(db: sqlite3.Connection, only: list[int] | None = None) -> list[sqlite3.Row]:
+    """What a rule can look at, per account (all of them, or `only` these ids), by id."""
+    sql = "SELECT a.id, a.name, a.iban, c.connector FROM accounts a LEFT JOIN connections c ON c.id = a.id_connection"
+    if only is None:
+        return db.execute(sql + " ORDER BY a.id").fetchall()
+    rows = [db.execute(sql + " WHERE a.id = ?", (i,)).fetchone() for i in sorted(set(only))]
+    return [r for r in rows if r is not None]
+
+
+def _rule_matches(criteria: Criteria, acc: sqlite3.Row) -> bool:
+    """Every criterion the rule uses must hold: connector equal, IBAN equal, name contained (case ignored)."""
+    connector, iban, name = criteria
+    return (
+        (connector is None or connector == acc["connector"])
+        and (iban is None or iban == _iban(acc["iban"]))
+        and (name is None or name in (acc["name"] or "").casefold())
+    )
+
+
+def _rule_error(db: sqlite3.Connection, item: str, v: dict[str, Any]) -> str | None:
+    """Checks against the host's state: connector known, no other rule with another outcome on the same criteria
+    or on a current account. The rule being rewritten (same id) is not compared with itself."""
+    criteria, outcome = _criteria(v["match"]), (v["owner"], v["share"])
+    connector = criteria[0]
+    if (
+        connector is not None
+        and not db.execute("SELECT 1 FROM connections WHERE connector = ?", (connector,)).fetchone()
+    ):
+        return "unknown connector"
+    others = {rid: r for rid, r in _rules(db).items() if rid != item and r[1] != outcome}
+    for rid, (other, _) in others.items():
+        if other == criteria:
+            return f"conflicts with rule {rid}"
+    for acc in _rule_accounts(db):
+        if _rule_matches(criteria, acc):
+            for rid, (other, _) in others.items():
+                if _rule_matches(other, acc):
+                    return f"overlaps rule {rid} on account {acc['id']}"
+    return None
+
+
+def _assign_by_rules(db: sqlite3.Connection, only: list[int] | None = None, edit_id: str | None = None) -> None:
+    """Give each account (all, or `only` these ids) the outcome of the rules that match it, unless it is pinned from
+    the iPhone. Matched by no rule, or by rules with different outcomes (an overlap that appeared after the rules
+    were accepted, e.g. a renamed account): left unassigned, never a guess."""
+    rules = _rules(db)
+    for acc in _rule_accounts(db, only):
+        key = ("account", json.dumps(acc["id"]), "assignment")
+        old = db.execute("SELECT source FROM user_data WHERE kind = ? AND item = ? AND field = ?", key).fetchone()
+        if old is not None and old["source"] == "iphone":
+            continue
+        outcomes = {outcome for criteria, outcome in rules.values() if _rule_matches(criteria, acc)}
+        if len(outcomes) == 1:
+            owner, share = next(iter(outcomes))
+            _write(db, key, json.dumps({"owner": owner, "share": share}), "rule", "rule", edit_id, _now())
+        else:
+            _write(db, key, None, None, "rule", edit_id, _now())
+
+
+def _rule_notes(db: sqlite3.Connection, v: dict[str, Any]) -> list[str]:
+    """What the phone is told about an accepted rule: it matches nothing yet, or pins keep it off some accounts."""
+    matched = [acc["id"] for acc in _rule_accounts(db) if _rule_matches(_criteria(v["match"]), acc)]
+    if not matched:
+        return ["matches 0 accounts"]
+    got = db.execute(
+        "SELECT item FROM user_data WHERE kind = 'account' AND field = 'assignment' AND source = 'iphone'"
+    ).fetchall()
+    pinned = len({json.loads(r["item"]) for r in got} & set(matched))
+    return [f"{pinned} account{'s' if pinned > 1 else ''} pinned, not changed"] if pinned else []
+
+
 # kind -> field -> check (None when the value is valid, else the reason); written whole, so never incoherent
 EDITABLE: dict[str, dict[str, Any]] = {
     "account": {"assignment": _account_assignment},
     "manual": {"data": _manual_data},
+    "rule": {"data": _rule_data},
 }
 SQLITE_INT = range(-(2**63), 2**63)
 ITEM_EXISTS = {
@@ -853,6 +977,7 @@ ITEM_EXISTS = {
     ),
     # created by the phone: any well-formed client id
     "manual": lambda db, item: isinstance(item, str) and ITEM_ID_RE.fullmatch(item) is not None,
+    "rule": lambda db, item: isinstance(item, str) and ITEM_ID_RE.fullmatch(item) is not None,
 }
 
 
@@ -890,13 +1015,37 @@ def _edit_error(db: sqlite3.Connection, e: dict[str, Any]) -> str | None:
             return "bad made_at"
     except ValueError:  # e.g. month 13
         return "bad made_at"
+    if e["kind"] == "rule" and e["op"] == "set":
+        return _rule_error(db, e["item"], e["value"])
     return None
 
 
-def _apply_edit(db: sqlite3.Connection, e: dict[str, Any]) -> None:
+def _apply_edit(db: sqlite3.Connection, e: dict[str, Any]) -> list[str]:
+    """Write the edit, then let the rules follow (#4). Returns the notes for the phone, if any."""
     key = (e["kind"], json.dumps(e["item"]), e["field"])
     new_value = json.dumps(_canonical(e["value"])) if e["op"] == "set" else None
     new_source = "iphone" if e["op"] == "set" else None
+    _write(db, key, new_value, new_source, "iphone", e["id"], e["made_at"])
+    if e["kind"] == "rule":
+        # a rule set, changed or removed: every account not pinned is assigned again
+        _assign_by_rules(db, edit_id=e["id"])
+        return _rule_notes(db, _canonical(e["value"])) if e["op"] == "set" else []
+    if e["kind"] == "account" and e["op"] == "clear":
+        # the pin is gone: the rules apply to this account again
+        _assign_by_rules(db, [e["item"]], e["id"])
+    return []
+
+
+def _write(
+    db: sqlite3.Connection,
+    key: tuple[str, str, str],
+    new_value: str | None,
+    new_source: str | None,
+    actor: str,
+    edit_id: str | None,
+    made_at: str,
+) -> None:
+    """Set the current value of (kind, item, field) and trace the change; nothing when it is already so."""
     old = db.execute("SELECT value, source FROM user_data WHERE kind = ? AND item = ? AND field = ?", key).fetchone()
     old_value, old_source = (old["value"], old["source"]) if old else (None, None)
     if (old_value, old_source) == (new_value, new_source):
@@ -912,7 +1061,7 @@ def _apply_edit(db: sqlite3.Connection, e: dict[str, Any]) -> None:
         "INSERT INTO edit_log"
         " (edit_id, kind, item, field, old_value, new_value, old_source, source, actor, made_at, applied_at)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (e["id"], *key, old_value, new_value, old_source, new_source, "iphone", e["made_at"], now),
+        (edit_id, *key, old_value, new_value, old_source, new_source, actor, made_at, now),
     )
 
 
@@ -958,6 +1107,8 @@ def _upsert_account(db: sqlite3.Connection, acc: dict[str, Any]) -> None:
         ),
     )
     _record_balance(db, acc["id"])
+    # owner by the host's rules (#4): a new or renamed account; a value pinned from the iPhone is never touched
+    _assign_by_rules(db, [acc["id"]])
     extras.put_pockets(db, acc)
     for tr in acc.get("transactions") or []:
         if tr.get("deleted"):
@@ -1008,6 +1159,8 @@ def _on_connection_synced(db: sqlite3.Connection, payload: dict[str, Any]) -> No
     for acc in conn.get("accounts") or []:
         acc.setdefault("id_connection", conn["id"])
         _upsert_account(db, acc)
+    # the connector may have changed name: accounts of the connection absent from this payload follow the rules too
+    _assign_by_rules(db, [r[0] for r in db.execute("SELECT id FROM accounts WHERE id_connection = ?", (conn["id"],))])
 
 
 def _on_account_synced(db: sqlite3.Connection, payload: dict[str, Any]) -> None:

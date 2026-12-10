@@ -58,12 +58,42 @@ user, one host, no third-party hosting of bank data.
 | `GET /api/investments/{id}/unitvalues` | mTLS | unit values Powens held before this backend first saw the position: `id_investment`, `backfilled` (`false` until the one-time pull succeeded) and `unitvalues` (`vdate`, `unitvalue`, oldest first). An unknown id answers an empty list, a malformed one 404 |
 | `GET /api/balances/history?after=SEQ&limit=N` | mTLS | balance observations (one per change of balance, currency, type or disabled, never deleted), oldest first, `limit` 1 to 5000 (default 1000, else 400); returns `rows`, `next` (cursor), `more` and `latest` (highest seq: a cursor above it means a restored database, pull again from 0). The app computes days, totals and changes |
 | `GET /api/pockets` | mTLS | employee-savings pockets (`id`, `id_investment`, `id_account`, `label`, `quantity`, `value`, `condition`, `availability_date`) of the accounts in the totals ([Loans and pockets](#loans-and-pockets)) |
-| `POST /api/edits` | mTLS | the phone's edits, replayed from its offline queue: `{"edits": [{id, kind, item, field, op: set\|clear, value, made_at}]}`, at most 500 and 1 MiB; one result per edit (`applied`, `duplicate` on replay, `rejected` with a reason, also when an id comes back with other content), applied in order; a `set` pins the field (source `iphone`), `clear` unpins it; every change traced. Editable, each written whole so it is never incoherent: `account.assignment` `{owner, share}` (`me` 100, `partner` 0, `joint` strictly between) and `manual.data` (an asset or liability the banks do not see, item = a client id: `{type, label, currency, value, owner, share, as_of, mortgage?: {rate, monthly_payment, end_date}}`); `as_of` and `made_at` may be up to one day ahead of UTC (a user east of UTC just after midnight) |
-| `GET /api/user-data?after=SEQ&limit=N` | mTLS | current values of the edited fields, changed after the cursor; same contract as `/api/balances/history` (the app's offline queue: [ios-app_wealth-suite#18](https://github.com/francoisgn/ios-app_wealth-suite/issues/18)) |
+| `POST /api/edits` | mTLS | the phone's edits, replayed from its offline queue: `{"edits": [{id, kind, item, field, op: set\|clear, value, made_at}]}`, at most 500 and 1 MiB; one result per edit (`applied`, `duplicate` on replay, `rejected` with a reason, also when an id comes back with other content), applied in order; a `set` pins the field (source `iphone`), `clear` unpins it; every change traced. Editable, each written whole so it is never incoherent: `account.assignment` `{owner, share}` (`me` 100, `partner` 0, `joint` strictly between), `rule.data` (an owner rule, below) and `manual.data` (an asset or liability the banks do not see, item = a client id: `{type, label, currency, value, owner, share, as_of, mortgage?: {rate, monthly_payment, end_date}}`); `as_of` and `made_at` may be up to one day ahead of UTC (a user east of UTC just after midnight) |
+| `GET /api/user-data?after=SEQ&limit=N` | mTLS | current values of the edited fields and of the account assignments made by a rule (source `rule`), changed after the cursor; same contract as `/api/balances/history` (the app's offline queue: [ios-app_wealth-suite#18](https://github.com/francoisgn/ios-app_wealth-suite/issues/18)) |
 | `GET /api/user-data/history?after=SEQ&limit=N` | mTLS | every change of every edited field (value, actor, `made_at`), oldest first: the phone builds value histories (manual items) from it; same cursor contract |
 | `POST /api/webview/{connect,reconnect,manage}` | mTLS | Powens webview URL with a single-use code (`reconnect` needs `?connection_id=`) |
 | `POST /api/sync` | mTLS | asks Powens to refresh every connection (data comes back by webhook) |
 | `GET /healthz` | container only | liveness |
+
+### Owner rules
+
+Who owns an account (`me`, `partner`, `joint` with a share) is either pinned from the iPhone (`account.assignment`)
+or given by a rule kept on the host. A rule is written whole through `POST /api/edits` as `rule.data`, item = a
+client id: `{match: {connector?, iban?, name?}, owner, share}`. Every criterion present must hold: `connector` equal
+to the account's connector as `/api/accounts` shows it, `iban` equal (spaces and case ignored), `name` contained in
+the account name (case ignored). `op: clear` removes the rule.
+
+- **Manual > rule**: a rule never changes an account pinned from the iPhone; clearing the pin gives the account
+  back to the rules. A Powens sync never resets a pin.
+- Rules run when a rule is set, changed or removed, when a pin is cleared, and each time an account is synced (a
+  new account, a renamed one). They write `account.assignment` with source `rule` and actor `rule` in the trace.
+- An account matched by no rule is unassigned (no value): the app shows it "to label" and counts it in the
+  household only. Totals per person and household are computed on the phone.
+- **An incoherent rule is never accepted**: the edit is `rejected` with its reason, the rest of the batch applied.
+  There is no order between rules: an overlap is refused, not resolved.
+
+| Refused | Reason |
+|---|---|
+| owner outside `me` / `partner` / `joint`, share outside 0 to 100, a criterion that is not text of at most 100 characters, an empty connector, a malformed IBAN | `bad value` |
+| `me` without 100, `partner` without 0, `joint` not strictly between | `share does not match owner` |
+| no criterion, or an empty name | `rule matches every account` |
+| a connector no connection of the host has | `unknown connector` |
+| same criteria as another rule, other outcome | `conflicts with rule <id>` |
+| a current account matched by this rule and by another with a different outcome | `overlaps rule <id> on account <id>` |
+
+An accepted rule may come back with `notes`: `matches 0 accounts` (kept for accounts to come) or
+`n accounts pinned, not changed`. An overlap that appears later (an account renamed so that two rules with different
+outcomes match it) leaves the account unassigned: never a guess.
 
 ### Investments
 
