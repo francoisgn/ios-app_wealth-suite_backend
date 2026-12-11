@@ -28,6 +28,7 @@ stack in `compose.yaml` + `Caddyfile`, ops in `deploy/` and `mtls/`. Details: RE
   (`/api` 403 without cert, unsigned webhook refused, `/` 404).
 
 ## Project conventions
+- **Every operator request becomes an issue** (immutable, decision `operator.requests-to-issues` in the app repository's `docs/DECISIONS.md`): one issue per request or piece of feedback, in the repository it concerns, before any work, quoting the request and its date; nothing is handled in chat alone.
 - **Public repository**: no host-specific value in git. Hostname, ssh alias, host paths, IPs, router and port-forward
   details go in `deploy/env.local.sh` (git-ignored, from `deploy/env.local.sh.example`). The client CA
   (`mtls/client-ca.pem`), `.p12`, keys and `secrets.env` are never committed.
