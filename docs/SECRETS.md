@@ -17,8 +17,8 @@ As stated by the operator (#27); agents cannot open it to check.
 ## 2. macOS keychain: the working reference, read by the scripts
 | Service | Account | Read by |
 |---|---|---|
-| `wealth-suite` | `domain`, `client-id`, `client-secret`, `webhook-secret` | `deploy/set-secrets.sh` |
-| `wealth-suite` | `config-token` | manual use only (Powens configuration API, e.g. the HMAC provider) |
+| `wealth-suite` | `domain`, `client-id`, `client-secret`, `webhook-secret` | `deploy/set-secrets.sh` (`domain` also read, and `webhook-secret` written, by `deploy/powens-hmac.sh`) |
+| `wealth-suite` | `config-token` | `deploy/powens-hmac.sh` (Powens configuration API: creates the HMAC provider and writes `webhook-secret`) |
 | `wealth-suite-mtls-ca` | the macOS user name | `mtls/make-ca.sh`, `mtls/issue-client.sh` (client CA key, base64) |
 | `wealth-suite-mtls-p12` | the device name | `mtls/issue-client.sh` (password of each device's `.p12`) |
 
