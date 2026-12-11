@@ -58,8 +58,8 @@ user, one host, no third-party hosting of bank data.
 | `GET /api/investments/{id}/unitvalues` | mTLS | unit values Powens held before this backend first saw the position: `id_investment`, `backfilled` (`false` until the one-time pull succeeded) and `unitvalues` (`vdate`, `unitvalue`, oldest first). An unknown id answers an empty list, a malformed one 404 |
 | `GET /api/balances/history?after=SEQ&limit=N` | mTLS | balance observations (one per change of balance, currency, type or disabled, never deleted), oldest first, `limit` 1 to 5000 (default 1000, else 400); returns `rows`, `next` (cursor), `more` and `latest` (highest seq: a cursor above it means a restored database, pull again from 0). The app computes days, totals and changes |
 | `GET /api/pockets` | mTLS | employee-savings pockets (`id`, `id_investment`, `id_account`, `label`, `quantity`, `value`, `condition`, `availability_date`) of the accounts in the totals ([Loans and pockets](#loans-and-pockets)) |
-| `POST /api/edits` | mTLS | the phone's edits, replayed from its offline queue: `{"edits": [{id, kind, item, field, op: set\|clear, value, made_at}]}`, at most 500 and 1 MiB; one result per edit (`applied`, `duplicate` on replay, `rejected` with a `reason`, also when an id comes back with other content), applied in order; a `set` pins the field (source `iphone`), `clear` unpins it; every change traced. Editable, each written whole so it is never incoherent: `account.assignment` `{owner, share}` (`me` 100, `partner` 0, `joint` strictly between), `rule.data` (an owner rule, below), `category.data`, `transaction.category` and `budget.data` ([Categories and budgets](#categories-and-budgets)) and `manual.data` (an asset or liability the banks do not see, item = a client id: `{type, label, currency, value, owner, share, as_of, mortgage?: {rate, monthly_payment, end_date}}` (`rate` = nominal yearly rate in percent, 3.5 = 3.5 %)); `as_of` and `made_at` may be up to one day ahead of UTC (a user east of UTC just after midnight) |
-| `GET /api/user-data?after=SEQ&limit=N` | mTLS | current values of the edited fields (assignments, manual items, rules, categories, transaction categories, budgets) and of the account assignments made by a rule (source `rule`), changed after the cursor; a cleared or deleted one comes back with a `null` value; same contract as `/api/balances/history` (the app's offline queue: [ios-app_wealth-suite#18](https://github.com/francoisgn/ios-app_wealth-suite/issues/18)) |
+| `POST /api/edits` | mTLS | the phone's edits, replayed from its offline queue: `{"edits": [{id, kind, item, field, op: set\|clear, value, made_at}]}`, at most 500 and 1 MiB; one result per edit (`applied`, `duplicate` on replay, `rejected` with a `reason`, also when an id comes back with other content), applied in order; a `set` pins the field (source `iphone`), `clear` unpins it; every change traced. Editable, each written whole so it is never incoherent: `account.assignment` `{owner, share}` (`me` 100, `partner` 0, `joint` strictly between), `rule.data` (an owner rule, below), `category.data`, `transaction.category` and `budget.data` ([Categories and budgets](#categories-and-budgets)), `category_rule.data` ([Category rules](#category-rules)) and `manual.data` (an asset or liability the banks do not see, item = a client id: `{type, label, currency, value, owner, share, as_of, mortgage?: {rate, monthly_payment, end_date}}` (`rate` = nominal yearly rate in percent, 3.5 = 3.5 %)); `as_of` and `made_at` may be up to one day ahead of UTC (a user east of UTC just after midnight) |
+| `GET /api/user-data?after=SEQ&limit=N` | mTLS | current values of the edited fields (assignments, manual items, owner rules, categories, transaction categories, budgets, category rules) and of the account assignments made by a rule (source `rule`), changed after the cursor; a cleared or deleted one comes back with a `null` value; same contract as `/api/balances/history` (the app's offline queue: [ios-app_wealth-suite#18](https://github.com/francoisgn/ios-app_wealth-suite/issues/18)) |
 | `GET /api/user-data/history?after=SEQ&limit=N` | mTLS | every change of every edited field (value, actor, `made_at`), oldest first: the phone builds value histories (manual items, the amount a budget had in a past month) from it; same cursor contract |
 | `POST /api/webview/{connect,reconnect,manage}` | mTLS | Powens webview URL with a single-use code (`reconnect` needs `?connection_id=`) |
 | `POST /api/sync` | mTLS | asks Powens to refresh every connection (data comes back by webhook) |
@@ -99,8 +99,8 @@ outcomes match it) leaves the account unassigned: never a guess.
 
 The backend stores the user's categories, the category chosen by hand for a transaction and the budgets, for the
 whole history, and serves them back by `GET /api/user-data`. **It computes nothing**: no spending per category, no
-remaining budget, no `/api/budget`; the phone does the sums from its copy of the transactions. Category rules are
-not there yet ([#5](https://github.com/francoisgn/ios-app_wealth-suite_backend/issues/5), lot 2).
+remaining budget, no `/api/budget`; the phone does the sums from its copy of the transactions. The rules that
+give a category to a transaction are stored the same way ([Category rules](#category-rules)).
 
 | Kind and field | Item | Value (written whole) |
 |---|---|---|
@@ -117,12 +117,78 @@ not there yet ([#5](https://github.com/francoisgn/ios-app_wealth-suite_backend/i
 | a category that is its own parent | `parent is the category itself` |
 | a transaction or a budget on a category that does not exist | `unknown category` |
 | a transaction this backend does not hold (never seen, or removed by the bank) | `unknown item` |
-| `clear` of a category that a transaction, a child category or a budget still uses | `category in use`, with `in_use: {transactions, children, budgets}` (how many of each) |
+| `clear` of a category that a transaction, a child category, a budget or a category rule still uses | `category in use`, with `in_use: {transactions, children, budgets, rules}` (how many of each) |
 
 A category in use is never deleted: the app lists what uses it (it holds the same data), moves the transactions
-and the children elsewhere, removes the budget, then sends the deletion again (the same edit id is accepted once
+and the children elsewhere, removes the budget, changes or removes the rules, then sends the deletion again (the same edit id is accepted once
 it applies). A transaction the bank removed does not count and cannot be edited any more: its pin is dropped with
 the category (actor `backend` in the trace). Deleting a category that does not exist is applied and writes nothing.
+
+### Category rules
+
+A category rule says what to do with the transactions that meet its conditions. The backend **stores and serves**
+the rules (`GET /api/user-data`), it never applies them: no transaction gets a category, a payee or a tag here, the
+phone runs the rules over its copy of the transactions. The kind is `category_rule`, not `rule`: `rule.data` is the
+[owner rule](#owner-rules), which the backend does run on accounts.
+
+A rule is written whole through `POST /api/edits` as `category_rule.data`, item = a client id (as a category):
+`{match, actions, position}`. `op: clear` removes it.
+
+| Key | Content |
+|---|---|
+| `match` | the conditions, at least one, all of which must hold: `description` (a text of 1 to 100 characters, one visible, or `{text, regex?}`, see below), `amount` (`{over?, under?}`, at least one bound, numbers, inclusive and signed), `account` (an account id), `owner` (`me` / `partner` / `joint`) |
+| `actions` | at least one of: `category` (a category id), `payee` (the clean name, a text of 1 to 100 characters, one visible), `tags` (1 to 20 texts of 1 to 100 characters, one visible, no duplicate), `transfer: true` (an internal transfer), `out_of_spending: true` |
+| `position` | the rule's place in the order: 1 to 64 of `0-9 A-Z a-z`, compared as ASCII strings (`9` < `B` < `Z` < `a` < `a0`); the rule with the lowest position runs first (see "How the phone applies the rules") |
+
+**The order is one key per rule**, not a list: moving a rule is one edit of that rule (a position between its two
+new neighbours, e.g. `aV` between `a` and `b`), which touches no other rule, so an edit replayed late from the
+offline queue cannot put the other rules back where they were. Two rules never share a position: the second is
+refused, the order is never a guess. Unlike owner rules, two rules may have the same conditions: the order decides.
+
+| Refused | Reason |
+|---|---|
+| a text that is empty, blank or over 100 characters, an amount bound that is not a number or is beyond ±10^12, `over` above `under`, a `description` regex that does not compile or is over 200 characters, an `amount` with no bound, an account that is not an integer, an owner outside the three, a `payee` condition (`unknown key`), a category that is not a well-formed id, tags that are empty, over 20 or repeated, a flag that is not `true`, a malformed position | `bad value` (`missing key`, `unknown key` for the shape) |
+| no condition in `match` | `no condition` |
+| nothing in `actions` | `no action` |
+| a category that does not exist (or was deleted) | `unknown category` |
+| an account this backend does not hold | `unknown account` |
+| a position another rule already has | `position taken by rule <id>` |
+
+A category named by a rule is in use: its deletion is refused until the rule is changed or removed
+([Categories and budgets](#categories-and-budgets)). An account can vanish on the bank side (a connection deleted):
+the rule that names it stays as written and matches nothing; writing it again, even only to move it, is refused as
+`unknown account` until the condition is dropped.
+
+**Conditions** (decided by the operator, 2026-12-11):
+
+- `description` is compared with the transaction's `wording`. A plain text (`"description": "CARREFOUR"`) means
+  "contains", ignoring case and accents. The object form `{"text": "...", "regex": true}` makes `text` a regular
+  expression (`regex` is optional, `false` by default, which is the plain "contains"). Why an object and not a
+  second key: the flag belongs to the text it qualifies, so a rule cannot carry a flag with no text; the plain string
+  stays valid. A regex is 1 to 200 characters and the backend refuses one that does not compile (`bad value`). The
+  backend checks it with Python's `re`, the phone matches it with its own engine (ICU, through `NSRegularExpression`):
+  keep to the common syntax (classes, groups, alternation, quantifiers, anchors); a construct only one engine knows
+  may pass here and not match there.
+- `amount` is the signed value of the transaction, both bounds inclusive: `over` <= value <= `under`, and the sign
+  counts (a debit of 30 is `-30`, so "between 10 and 50 spent" is `{over: -50, under: -10}`). `over` equal to `under`
+  means exactly that amount; only `over` above `under` is refused.
+- There is no `payee` condition: nothing the backend serves is a payee (the feed carries `wording` only), so it is
+  refused as `unknown key` until a payee field exists. The `payee` action (a clean name) stays.
+
+**How the phone applies the rules** (the backend does not, it only keeps them in order). For each transaction, the
+rules are read in the order of their `position`, and field by field:
+
+- the **category** is strict, one per transaction: the first rule that sets a `category` wins;
+- **tags** stack: every matching rule adds its tags;
+- the renamed **payee**, `transfer` and `out_of_spending`: the first matching rule that sets each one wins;
+- a category the user chose by hand on a transaction (`transaction.category`) beats every rule.
+
+Only `true` sets a flag, `false` is refused: a rule cannot say "not a transfer" to stop a later one.
+
+**Replays and swaps.** Each rule is written whole, last writer wins per rule, as for the other kinds: a late replay of
+an older move of the same rule applies as written (no `made_at` comparison). Swapping the positions of two rules takes
+three edits (move one to a free position, move the other onto its old one, move the first onto the other's old one),
+because the direct swap is refused with `position taken`.
 
 ### Investments
 

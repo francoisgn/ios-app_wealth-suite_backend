@@ -1029,7 +1029,8 @@ def _category_use(db: sqlite3.Connection, item: str) -> dict[str, int]:
         (json.dumps(item),),
     ).fetchone()[0]
     children = sum(1 for c in _categories(db).values() if c.get("parent") == item)
-    return {"transactions": transactions, "children": children, "budgets": budgets}
+    rules = sum(1 for r in _category_rules(db).values() if r["actions"].get("category") == item)
+    return {"transactions": transactions, "children": children, "budgets": budgets, "rules": rules}
 
 
 def _category_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal | None:
@@ -1061,6 +1062,131 @@ def _budget_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal | None:
     return "unknown category" if e["op"] == "set" and e["item"] not in _categories(db) else None
 
 
+# --- category rules (#5 lot 2): conditions on a transaction -> actions, in an order set by the user, first match wins
+# (`category.rules`). Stored and served only (`budget.compute`): the phone applies them, nothing is matched here.
+# Kind `category_rule`, not `rule`: `rule.data` is the owner rule (#4), which the backend runs on accounts.
+
+# no `payee` condition until a payee exists in what the backend serves (the feed carries `wording` only)
+RULE_CONDITIONS = frozenset({"description", "amount", "account", "owner"})
+RULE_ACTIONS = frozenset({"category", "payee", "tags", "transfer", "out_of_spending"})
+AMOUNT_BOUNDS = frozenset({"over", "under"})
+MAX_TAGS = 20
+# the order key of a rule: compared as ASCII strings (digits < A-Z < a-z), so a rule moves between two others by
+# taking a key between theirs, in one edit that touches no other rule
+POSITION_RE = re.compile(r"[0-9A-Za-z]{1,64}")
+MAX_REGEX = 200
+
+
+def _description_condition(v: Any) -> str | None:
+    """A text (contains, ignoring case and accents) or `{text, regex?}`; with `regex: true` the text must compile."""
+    if isinstance(v, str):
+        return None if _label_ok(v) else "bad value"
+    if err := _keys_error(v, {"text"}, frozenset({"regex"})):
+        return err
+    regex = v.get("regex", False)
+    if not isinstance(regex, bool):
+        return "bad value"
+    text = v["text"]
+    if not regex:
+        return None if _label_ok(text) else "bad value"
+    if not isinstance(text, str) or not 1 <= len(text) <= MAX_REGEX or not text.strip():
+        return "bad value"
+    try:
+        re.compile(text)
+    except (re.error, RecursionError, OverflowError):
+        return "bad value"
+    return None
+
+
+def _amount_condition(v: Any) -> str | None:
+    """`{over?, under?}`, at least one, both inclusive and signed; with both, `over <= under` (equal: exactly X)."""
+    if not isinstance(v, dict) or not v:
+        return "bad value"
+    if set(v) - AMOUNT_BOUNDS:
+        return "unknown key"
+    if any(not _is_number(x) or not -MAX_AMOUNT <= x <= MAX_AMOUNT for x in v.values()):
+        return "bad value"
+    return "bad value" if len(v) == 2 and v["over"] > v["under"] else None
+
+
+def _match_error(match: Any) -> str | None:
+    if not isinstance(match, dict):
+        return "bad value"
+    if set(match) - RULE_CONDITIONS:
+        return "unknown key"
+    if not match:
+        return "no condition"
+    if "description" in match and (err := _description_condition(match["description"])):
+        return err
+    if "amount" in match and (err := _amount_condition(match["amount"])):
+        return err
+    # a JSON true is not an account id; whether the account exists is checked against the state
+    if "account" in match and (isinstance(match["account"], bool) or not isinstance(match["account"], int)):
+        return "bad value"
+    if "owner" in match and (not isinstance(match["owner"], str) or match["owner"] not in OWNERS):
+        return "bad value"
+    return None
+
+
+def _actions_error(actions: Any) -> str | None:
+    if not isinstance(actions, dict):
+        return "bad value"
+    if set(actions) - RULE_ACTIONS:
+        return "unknown key"
+    if not actions:
+        return "no action"
+    if "category" in actions and not _client_id(actions["category"]):
+        return "bad value"
+    if "payee" in actions and not _label_ok(actions["payee"]):
+        return "bad value"
+    if "tags" in actions:
+        tags = actions["tags"]
+        if not isinstance(tags, list) or not 1 <= len(tags) <= MAX_TAGS or not all(_label_ok(t) for t in tags):
+            return "bad value"
+        if len(set(tags)) != len(tags):
+            return "bad value"
+    # a flag is present and true, or absent: `false` has no meaning yet
+    if any(k in actions and actions[k] is not True for k in ("transfer", "out_of_spending")):
+        return "bad value"
+    return None
+
+
+def _category_rule_data(v: Any) -> str | None:
+    """A category rule, always whole: `{match, actions, position}`. Checks that need no state."""
+    if err := _keys_error(v, {"match", "actions", "position"}):
+        return err
+    if err := _match_error(v["match"]) or _actions_error(v["actions"]):
+        return err
+    if not isinstance(v["position"], str) or not POSITION_RE.fullmatch(v["position"]):
+        return "bad value"
+    return None
+
+
+def _category_rules(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """The category rules in force, by id (sorted: a refusal names the same rule on every run)."""
+    got = db.execute(
+        "SELECT item, value FROM user_data WHERE kind = 'category_rule' AND field = 'data' AND value IS NOT NULL"
+    ).fetchall()
+    return dict(sorted((json.loads(r["item"]), json.loads(r["value"])) for r in got))
+
+
+def _category_rule_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal | None:
+    """Against the host's state (`category.rules`): the category and the account exist, and no other rule holds the
+    position, so that the order is never a guess. The rule being rewritten (same id) is not compared with itself."""
+    if e["op"] == "clear":
+        return None
+    v = e["value"]
+    category = v["actions"].get("category")
+    if category is not None and category not in _categories(db):
+        return "unknown category"
+    if "account" in v["match"] and not ITEM_EXISTS["account"](db, v["match"]["account"]):
+        return "unknown account"
+    for rid, other in _category_rules(db).items():
+        if rid != e["item"] and other["position"] == v["position"]:
+            return f"position taken by rule {rid}"
+    return None
+
+
 def _sqlite_id(item: Any) -> bool:
     return isinstance(item, int) and not isinstance(item, bool) and item in SQLITE_INT
 
@@ -1073,6 +1199,7 @@ EDITABLE: dict[str, dict[str, Any]] = {
     "category": {"data": _category_data},
     "transaction": {"category": _transaction_category},
     "budget": {"data": _budget_data},
+    "category_rule": {"data": _category_rule_data},
 }
 # kind -> check of an otherwise valid edit against the host's state (None, or the refusal)
 STATE_CHECK: dict[str, Any] = {
@@ -1080,6 +1207,7 @@ STATE_CHECK: dict[str, Any] = {
     "category": _category_error,
     "transaction": _transaction_error,
     "budget": _budget_error,
+    "category_rule": _category_rule_error,
 }
 SQLITE_INT = range(-(2**63), 2**63)
 ITEM_EXISTS = {
@@ -1095,6 +1223,7 @@ ITEM_EXISTS = {
     "category": lambda db, item: _client_id(item),
     # a budget is named by its category: a well-formed id here, the category itself checked on a set (STATE_CHECK)
     "budget": lambda db, item: _client_id(item),
+    "category_rule": lambda db, item: _client_id(item),
 }
 
 

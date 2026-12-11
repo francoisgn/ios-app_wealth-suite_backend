@@ -278,7 +278,7 @@ def test_unused_category_is_deleted(store):
 @pytest.mark.parametrize(
     ("use", "item", "counts"),
     [
-        ([tx("u", 100, "groceries")], "groceries", {"transactions": 1, "children": 0, "budgets": 0}),
+        ([tx("u", 100, "groceries")], "groceries", {"transactions": 1, "children": 0, "budgets": 0, "rules": 0}),
         ([tx("u", 100, "groceries"), tx("v", 101, "groceries")], "groceries", (2, 0, 0)),
         ([budget("u", "groceries", BUDGET)], "groceries", (0, 0, 1)),
         ([], "food", (0, 1, 0)),
@@ -287,7 +287,7 @@ def test_unused_category_is_deleted(store):
 )
 def test_category_in_use_is_not_deleted(store, use, item, counts):
     if isinstance(counts, tuple):
-        counts = dict(zip(("transactions", "children", "budgets"), counts, strict=True))
+        counts = dict(zip(("transactions", "children", "budgets"), counts, strict=True)) | {"rules": 0}
     store.apply_edits(use)
     before = current(store)
     assert store.apply_edits([cat("del", item, op="clear")]) == [rejected("del", "category in use", in_use=counts)]
@@ -309,7 +309,7 @@ def test_category_is_deleted_once_nothing_uses_it(store):
     )
     assert res[2:4] == [
         rejected("c", "unknown parent"),
-        rejected("d", "category in use", in_use={"transactions": 0, "children": 1, "budgets": 0}),
+        rejected("d", "category in use", in_use={"transactions": 0, "children": 1, "budgets": 0, "rules": 0}),
     ]
     assert res[6] == {"id": "g", "status": "applied"}
 
@@ -386,7 +386,9 @@ def test_api_round_trip(client):
     assert r.status_code == 200
     results = r.json()["results"]
     assert [x["status"] for x in results] == ["applied"] * 5 + ["rejected"]
-    assert results[5] == rejected("d1", "category in use", in_use={"transactions": 1, "children": 0, "budgets": 1})
+    assert results[5] == rejected(
+        "d1", "category in use", in_use={"transactions": 1, "children": 0, "budgets": 1, "rules": 0}
+    )
     rows = client.get("/api/user-data", headers=MTLS).json()["rows"]
     assert [(x["kind"], x["item"], x["field"], x["value"]) for x in rows] == [
         ("category", "food", "data", FOOD),
