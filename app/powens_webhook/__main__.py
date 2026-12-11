@@ -44,7 +44,9 @@ def main(argv: list[str] | None = None) -> int:
         "POWENS_WEBHOOK_SECRET": bool(s.webhook_secret),
         "powens_user": s.user_file.exists(),
     }
-    store = Store(s.db_path)
+    from .server import configured_user
+
+    store = Store(s.db_path, current_user=lambda: configured_user(PowensClient(s)))
     print(json.dumps({"configured": configured, "store": store.summary(), "counts": store.counts()}, indent=2))
     return 0
 

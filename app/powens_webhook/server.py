@@ -57,10 +57,22 @@ def _cursor(request: Request) -> tuple[int, int] | None:
     return (int(after_s), limit) if 1 <= limit <= 5000 else None
 
 
+def configured_user(powens: PowensClient) -> int | None:
+    """The configured Powens user's id (user file), or None: no user yet (tests, first run), or an unreadable file.
+    None means no filtering, as before #54; an unreadable file is logged (its content never is)."""
+    try:
+        user = powens.user()
+    except (OSError, ValueError) as e:
+        log.error("Powens user file unreadable (%s): data of every user is served", type(e).__name__)
+        return None
+    uid = user.get("id_user") if isinstance(user, dict) else None
+    return uid if type(uid) is int else None
+
+
 def create_app(settings: Settings | None = None, client: PowensClient | None = None) -> Starlette:
     s = settings or Settings.from_env()
-    store = Store(s.db_path)
     powens = client or PowensClient(s)
+    store = Store(s.db_path, current_user=lambda: configured_user(powens))
     follow_up_lock = threading.Lock()
 
     def follow_up(event: str, payload: dict) -> None:
@@ -135,6 +147,15 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
         if not isinstance(payload, dict):
             log.warning("webhook %s refused: bad json signature=%s", event, candidate)
             return PlainTextResponse("bad json\n", status_code=400)
+        if store.is_other_users(event, payload):
+            # acknowledged (2xx): Powens stops retrying; nothing stored, and no body in the log (#54)
+            log.warning(
+                "webhook %s id=%s ignored: another Powens user's data signature=%s",
+                event,
+                payload.get("id_webhook_data"),
+                candidate,
+            )
+            return PlainTextResponse("ok\n")
         new = store.ingest(event, payload, s.event_retention_days)
         log.info(
             "webhook %s id=%s %s signature=%s",
