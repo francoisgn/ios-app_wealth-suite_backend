@@ -1066,24 +1066,47 @@ def _budget_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal | None:
 # (`category.rules`). Stored and served only (`budget.compute`): the phone applies them, nothing is matched here.
 # Kind `category_rule`, not `rule`: `rule.data` is the owner rule (#4), which the backend runs on accounts.
 
-RULE_CONDITIONS = frozenset({"description", "payee", "amount", "account", "owner"})
+# no `payee` condition until a payee exists in what the backend serves (the feed carries `wording` only)
+RULE_CONDITIONS = frozenset({"description", "amount", "account", "owner"})
 RULE_ACTIONS = frozenset({"category", "payee", "tags", "transfer", "out_of_spending"})
 AMOUNT_BOUNDS = frozenset({"over", "under"})
 MAX_TAGS = 20
 # the order key of a rule: compared as ASCII strings (digits < A-Z < a-z), so a rule moves between two others by
 # taking a key between theirs, in one edit that touches no other rule
 POSITION_RE = re.compile(r"[0-9A-Za-z]{1,64}")
+MAX_REGEX = 200
+
+
+def _description_condition(v: Any) -> str | None:
+    """A text (contains, ignoring case and accents) or `{text, regex?}`; with `regex: true` the text must compile."""
+    if isinstance(v, str):
+        return None if _label_ok(v) else "bad value"
+    if err := _keys_error(v, {"text"}, frozenset({"regex"})):
+        return err
+    regex = v.get("regex", False)
+    if not isinstance(regex, bool):
+        return "bad value"
+    text = v["text"]
+    if not regex:
+        return None if _label_ok(text) else "bad value"
+    if not isinstance(text, str) or not 1 <= len(text) <= MAX_REGEX or not text.strip():
+        return "bad value"
+    try:
+        re.compile(text)
+    except (re.error, RecursionError, OverflowError):
+        return "bad value"
+    return None
 
 
 def _amount_condition(v: Any) -> str | None:
-    """`{over?, under?}`, at least one; with both, a range that can hold an amount."""
+    """`{over?, under?}`, at least one, both inclusive and signed; with both, `over <= under` (equal: exactly X)."""
     if not isinstance(v, dict) or not v:
         return "bad value"
     if set(v) - AMOUNT_BOUNDS:
         return "unknown key"
     if any(not _is_number(x) or not -MAX_AMOUNT <= x <= MAX_AMOUNT for x in v.values()):
         return "bad value"
-    return "bad value" if len(v) == 2 and v["over"] >= v["under"] else None
+    return "bad value" if len(v) == 2 and v["over"] > v["under"] else None
 
 
 def _match_error(match: Any) -> str | None:
@@ -1093,8 +1116,8 @@ def _match_error(match: Any) -> str | None:
         return "unknown key"
     if not match:
         return "no condition"
-    if any(k in match and not _label_ok(match[k]) for k in ("description", "payee")):
-        return "bad value"
+    if "description" in match and (err := _description_condition(match["description"])):
+        return err
     if "amount" in match and (err := _amount_condition(match["amount"])):
         return err
     # a JSON true is not an account id; whether the account exists is checked against the state

@@ -136,9 +136,9 @@ A rule is written whole through `POST /api/edits` as `category_rule.data`, item 
 
 | Key | Content |
 |---|---|
-| `match` | the conditions, at least one, all of which must hold: `description` and `payee` (text, 1 to 100 characters, one visible), `amount` (`{over?, under?}`, at least one bound, numbers), `account` (an account id), `owner` (`me` / `partner` / `joint`) |
-| `actions` | at least one of: `category` (a category id), `payee` (the clean name, text as above), `tags` (1 to 20 texts as above, no duplicate), `transfer: true` (an internal transfer), `out_of_spending: true` |
-| `position` | the rule's place in the order: 1 to 64 of `0-9 A-Z a-z`, compared as ASCII strings (`9` < `B` < `Z` < `a` < `a0`); the rule with the lowest position runs first, the first match wins |
+| `match` | the conditions, at least one, all of which must hold: `description` (a text of 1 to 100 characters, one visible, or `{text, regex?}`, see below), `amount` (`{over?, under?}`, at least one bound, numbers, inclusive and signed), `account` (an account id), `owner` (`me` / `partner` / `joint`) |
+| `actions` | at least one of: `category` (a category id), `payee` (the clean name, a text of 1 to 100 characters, one visible), `tags` (1 to 20 texts of 1 to 100 characters, one visible, no duplicate), `transfer: true` (an internal transfer), `out_of_spending: true` |
+| `position` | the rule's place in the order: 1 to 64 of `0-9 A-Z a-z`, compared as ASCII strings (`9` < `B` < `Z` < `a` < `a0`); the rule with the lowest position runs first (see "How the phone applies the rules") |
 
 **The order is one key per rule**, not a list: moving a rule is one edit of that rule (a position between its two
 new neighbours, e.g. `aV` between `a` and `b`), which touches no other rule, so an edit replayed late from the
@@ -147,7 +147,7 @@ refused, the order is never a guess. Unlike owner rules, two rules may have the 
 
 | Refused | Reason |
 |---|---|
-| a text that is empty, blank or over 100 characters, an amount bound that is not a number or is beyond ±10^12, `over` not below `under`, an `amount` with no bound, an account that is not an integer, an owner outside the three, a category that is not a well-formed id, tags that are empty, over 20 or repeated, a flag that is not `true`, a malformed position | `bad value` (`missing key`, `unknown key` for the shape) |
+| a text that is empty, blank or over 100 characters, an amount bound that is not a number or is beyond ±10^12, `over` above `under`, a `description` regex that does not compile or is over 200 characters, an `amount` with no bound, an account that is not an integer, an owner outside the three, a `payee` condition (`unknown key`), a category that is not a well-formed id, tags that are empty, over 20 or repeated, a flag that is not `true`, a malformed position | `bad value` (`missing key`, `unknown key` for the shape) |
 | no condition in `match` | `no condition` |
 | nothing in `actions` | `no action` |
 | a category that does not exist (or was deleted) | `unknown category` |
@@ -159,8 +159,36 @@ A category named by a rule is in use: its deletion is refused until the rule is 
 the rule that names it stays as written and matches nothing; writing it again, even only to move it, is refused as
 `unknown account` until the condition is dropped.
 
-Left to the phone, and not fixed here: how a text is compared (contained or equal, case), whether an amount bound
-is inclusive and which sign it reads, what `payee` is compared with (the transaction feed only carries `wording`).
+**Conditions** (decided by the operator, 2026-12-11):
+
+- `description` is compared with the transaction's `wording`. A plain text (`"description": "CARREFOUR"`) means
+  "contains", ignoring case and accents. The object form `{"text": "...", "regex": true}` makes `text` a regular
+  expression (`regex` is optional, `false` by default, which is the plain "contains"). Why an object and not a
+  second key: the flag belongs to the text it qualifies, so a rule cannot carry a flag with no text; the plain string
+  stays valid. A regex is 1 to 200 characters and the backend refuses one that does not compile (`bad value`). The
+  backend checks it with Python's `re`, the phone matches it with its own engine (ICU, through `NSRegularExpression`):
+  keep to the common syntax (classes, groups, alternation, quantifiers, anchors); a construct only one engine knows
+  may pass here and not match there.
+- `amount` is the signed value of the transaction, both bounds inclusive: `over` <= value <= `under`, and the sign
+  counts (a debit of 30 is `-30`, so "between 10 and 50 spent" is `{over: -50, under: -10}`). `over` equal to `under`
+  means exactly that amount; only `over` above `under` is refused.
+- There is no `payee` condition: nothing the backend serves is a payee (the feed carries `wording` only), so it is
+  refused as `unknown key` until a payee field exists. The `payee` action (a clean name) stays.
+
+**How the phone applies the rules** (the backend does not, it only keeps them in order). For each transaction, the
+rules are read in the order of their `position`, and field by field:
+
+- the **category** is strict, one per transaction: the first rule that sets a `category` wins;
+- **tags** stack: every matching rule adds its tags;
+- the renamed **payee**, `transfer` and `out_of_spending`: the first matching rule that sets each one wins;
+- a category the user chose by hand on a transaction (`transaction.category`) beats every rule.
+
+Only `true` sets a flag, `false` is refused: a rule cannot say "not a transfer" to stop a later one.
+
+**Replays and swaps.** Each rule is written whole, last writer wins per rule, as for the other kinds: a late replay of
+an older move of the same rule applies as written (no `made_at` comparison). Swapping the positions of two rules takes
+three edits (move one to a free position, move the other onto its old one, move the first onto the other's old one),
+because the direct swap is refused with `position taken`.
 
 ### Investments
 

@@ -17,7 +17,11 @@ MATCH = {"description": "CARREFOUR"}
 ACTIONS = {"category": "groceries"}
 RULE = {"match": MATCH, "actions": ACTIONS, "position": "a0"}
 FULL = {
-    "match": {"description": "PGE WEB", "payee": "PGE", "amount": {"over": -200, "under": -10.5}, "account": 11}
+    "match": {
+        "description": {"text": "PGE.*WEB", "regex": True},
+        "amount": {"over": -200, "under": -10.5},
+        "account": 11,
+    }
     | {"owner": "joint"},
     "actions": {"category": "food", "payee": "PG&E", "tags": ["bills", "home"], "transfer": True}
     | {"out_of_spending": True},
@@ -60,10 +64,15 @@ def test_rule_is_stored_whole_and_served(store):
     "match",
     [
         {"description": "x"},
-        {"payee": "x"},
+        {"description": {"text": "x"}},
+        {"description": {"text": "(", "regex": False}},
+        {"description": {"text": "^SEPA .*(EDF|ENGIE)$", "regex": True}},
+        {"description": {"text": "x" * 200, "regex": True}},
         {"amount": {"over": 10}},
         {"amount": {"under": 0}},
-        {"amount": {"over": -10**12, "under": 10**12}},
+        {"amount": {"over": -(10**12), "under": 10**12}},
+        {"amount": {"over": 10, "under": 10}},
+        {"amount": {"over": -50, "under": -50}},
         {"account": 11},
         {"owner": "me"},
         {"owner": "partner"},
@@ -148,8 +157,18 @@ def test_owner_rules_and_category_rules_do_not_mix(store):
         (RULE | {"match": {"description": "  "}}, "bad value"),
         (RULE | {"match": {"description": "x" * 101}}, "bad value"),
         (RULE | {"match": {"description": 5}}, "bad value"),
-        (RULE | {"match": {"payee": ""}}, "bad value"),
-        (RULE | {"match": {"payee": ["x"]}}, "bad value"),
+        (RULE | {"match": {"payee": "PGE"}}, "unknown key"),
+        (RULE | {"match": {"description": "x", "payee": "PGE"}}, "unknown key"),
+        (RULE | {"match": {"description": {"text": "x", "regex": "yes"}}}, "bad value"),
+        (RULE | {"match": {"description": {"text": "x", "regex": 1}}}, "bad value"),
+        (RULE | {"match": {"description": {"regex": True}}}, "missing key"),
+        (RULE | {"match": {"description": {"text": "x", "flags": "i"}}}, "unknown key"),
+        (RULE | {"match": {"description": {"text": "  "}}}, "bad value"),
+        (RULE | {"match": {"description": {"text": "x" * 101}}}, "bad value"),
+        (RULE | {"match": {"description": {"text": "x" * 201, "regex": True}}}, "bad value"),
+        (RULE | {"match": {"description": {"text": "(", "regex": True}}}, "bad value"),
+        (RULE | {"match": {"description": {"text": "[a-", "regex": True}}}, "bad value"),
+        (RULE | {"match": {"description": {"text": "*x", "regex": True}}}, "bad value"),
         (RULE | {"match": {"amount": 10}}, "bad value"),
         (RULE | {"match": {"amount": {}}}, "bad value"),
         (RULE | {"match": {"amount": {"over": "10"}}}, "bad value"),
@@ -157,7 +176,6 @@ def test_owner_rules_and_category_rules_do_not_mix(store):
         (RULE | {"match": {"amount": {"under": None}}}, "bad value"),
         (RULE | {"match": {"amount": {"over": 10**12 + 1}}}, "bad value"),
         (RULE | {"match": {"amount": {"under": -(10**12) - 1}}}, "bad value"),
-        (RULE | {"match": {"amount": {"over": 10, "under": 10}}}, "bad value"),
         (RULE | {"match": {"amount": {"over": 10, "under": 5}}}, "bad value"),
         (RULE | {"match": {"amount": {"over": 10, "above": 5}}}, "unknown key"),
         (RULE | {"match": {"account": "11"}}, "bad value"),
@@ -222,9 +240,7 @@ def test_unknown_category_is_refused(store):
 
 def test_unknown_account_is_refused(store):
     assert store.apply_edits([rule("r", "r-a", RULE, match={"account": 999})]) == [rejected("r", "unknown account")]
-    assert store.apply_edits([rule("r2", "r-a", RULE, match={"account": 2**63})]) == [
-        rejected("r2", "unknown account")
-    ]
+    assert store.apply_edits([rule("r2", "r-a", RULE, match={"account": 2**63})]) == [rejected("r2", "unknown account")]
     assert rules(store) == {}
 
 
