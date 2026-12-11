@@ -242,6 +242,22 @@ because the direct swap is refused with `position taken`.
   included) should equal `investment_history_positions`; `investment_history_live_positions` counts those not
   deleted.
 
+### One Powens user
+
+The configured user is the `id_user` of `powens-user.json` (read at every request). Rows tied to another Powens
+user (a user recreated at Powens leaves its old connection behind) stay in the SQLite file but are never served
+by `/api/*` (data, `user-data` and its history), counted in the totals or counted by the rules: a connection
+belongs to its `id_user`, an account to its connection, transactions, positions and histories to their account. A
+webhook for another user (top-level `id_user` of the account events and `CONNECTION_DELETED`, `user.id` of
+`CONNECTION_SYNCED`; when it names none, a stored or remembered connection or account of another user) is answered
+200 so that Powens stops retrying and is not stored. Only the ids it names and their owner are remembered
+(`other_user_ids`), so that the rest of that user's events is refused in any order. The log line gives the event,
+the user id and how many connections, accounts and transactions are set aside, never the body; `status` prints
+the same counts (`set_aside`). An edit on a hidden account is refused as an unknown item. A connection stored
+without a user stays visible. With no user file nothing is filtered, and the same happens, with an error in the
+log, if the file cannot be read: serving everything is chosen over answering 500 to the phone. Nothing is
+deleted by any of this: removing the old rows is an explicit operator step.
+
 ## Run your own
 
 Everyone runs their own copy with their own **free Powens sandbox** and their own host: one user, no paid plan.

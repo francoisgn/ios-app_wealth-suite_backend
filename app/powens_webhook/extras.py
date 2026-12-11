@@ -148,6 +148,7 @@ def pockets(db: sqlite3.Connection) -> list[dict[str, Any]]:
         "SELECT id, id_investment, id_account, label, quantity, value, condition, availability_date FROM pockets"
         # same rule as the positions: an account out of the totals (disabled, deleted at the bank) lists none
         " WHERE id_account NOT IN (SELECT id FROM accounts WHERE disabled = 1)"
+        " AND id_account NOT IN (SELECT id FROM other_accounts)"
         " ORDER BY id_account, id_investment, id"
     ).fetchall()
     return [dict(r) for r in rows]
