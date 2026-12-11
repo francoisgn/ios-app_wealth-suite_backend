@@ -147,12 +147,17 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
         if not isinstance(payload, dict):
             log.warning("webhook %s refused: bad json signature=%s", event, candidate)
             return PlainTextResponse("bad json\n", status_code=400)
-        if store.is_other_users(event, payload):
-            # acknowledged (2xx): Powens stops retrying; nothing stored, and no body in the log (#54)
+        if aside := store.refuse_other_user(event, payload):
+            # acknowledged (2xx): Powens stops retrying; nothing stored; ids and counts only, never the body (#54)
             log.warning(
-                "webhook %s id=%s ignored: another Powens user's data signature=%s",
+                "webhook %s id=%s ignored: id_user=%s is not the configured Powens user;"
+                " set aside in the store: connections=%d accounts=%d transactions=%d signature=%s",
                 event,
                 payload.get("id_webhook_data"),
+                aside["id_user"],
+                aside["connections"],
+                aside["accounts"],
+                aside["transactions"],
                 candidate,
             )
             return PlainTextResponse("ok\n")

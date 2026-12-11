@@ -47,7 +47,17 @@ def main(argv: list[str] | None = None) -> int:
     from .server import configured_user
 
     store = Store(s.db_path, current_user=lambda: configured_user(PowensClient(s)))
-    print(json.dumps({"configured": configured, "store": store.summary(), "counts": store.counts()}, indent=2))
+    print(
+        json.dumps(
+            {
+                "configured": configured,
+                "store": store.summary(),
+                "counts": store.counts(),
+                "set_aside": store.set_aside(),
+            },
+            indent=2,
+        )
+    )
     return 0
 
 

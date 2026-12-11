@@ -34,6 +34,14 @@ CREATE TABLE IF NOT EXISTS connections (
     last_update TEXT,
     raw TEXT NOT NULL
 );
+-- ids only, no bank data: connections and accounts a webhook of another Powens user named (#54), so that rows of
+-- theirs arriving in any order stay out of the views
+CREATE TABLE IF NOT EXISTS other_user_ids (
+    kind TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    id_user INTEGER NOT NULL,
+    PRIMARY KEY (kind, id)
+);
 CREATE TABLE IF NOT EXISTS accounts (
     id INTEGER PRIMARY KEY,
     id_connection INTEGER,
@@ -258,18 +266,28 @@ class Store:
             uid = None
         # the id is an int (checked above): formatted in, since a view cannot hold a parameter
         other = f"id_user IS NOT NULL AND id_user != {uid}" if uid is not None else "0"
-        db.execute(f"CREATE TEMP VIEW other_connections AS SELECT id FROM connections WHERE {other}")  # noqa: S608
+        named = f"id_user != {uid}" if uid is not None else "0"
+        # (an `other_user_ids` table that a database lacks is created by SCHEMA before any view is read)
         db.execute(
-            "CREATE TEMP VIEW other_accounts AS SELECT id FROM accounts WHERE id_connection IN"
+            f"CREATE TEMP VIEW other_connections AS SELECT id FROM connections WHERE {other}"  # noqa: S608
+            f" UNION SELECT id FROM main.other_user_ids WHERE kind = 'connection' AND {named}"
+        )
+        db.execute(
+            "CREATE TEMP VIEW other_accounts AS SELECT id FROM accounts WHERE id_connection IN"  # noqa: S608
             " (SELECT id FROM other_connections)"
+            f" UNION SELECT id FROM main.other_user_ids WHERE kind = 'account' AND {named}"
         )
 
-    def is_other_users(self, event: str, payload: dict[str, Any]) -> bool:
-        """True if this webhook belongs to a Powens user other than the configured one, or to a connection or an
-        account stored for one. `CONNECTION_SYNCED` names its user (`user.id`); the account events carry no user
-        and are tied to it through the stored connection (`id_connection`) or account (`id`)."""
+    def refuse_other_user(self, event: str, payload: dict[str, Any]) -> dict[str, int] | None:
+        """None if this webhook is for the configured user (or no user is configured). Otherwise the webhook must
+        not be stored: returns `{"id_user": owner, "connections": n, "accounts": m}`, how many connections and
+        accounts of other users are set aside in the store (ids and counts only, for the log). The ids the event
+        names are remembered (`other_user_ids`) so that the rest of that user's events is refused in any order."""
         with self._conn() as db:
-            return _other_users_event(db, self._current_user, event, payload)
+            owner = _other_users_event(db, self._current_user, event, payload)
+            if owner is None:
+                return None
+            return {"id_user": owner} | _set_aside(db)
 
     # --- ingestion
 
@@ -277,7 +295,7 @@ class Store:
         """Store and apply one webhook. False if this id_webhook_data was already ingested."""
         wid = payload.get("id_webhook_data")
         with self._conn() as db:
-            if _other_users_event(db, self._current_user, event, payload):
+            if _other_users_event(db, self._current_user, event, payload) is not None:
                 return False
             if wid is not None:
                 seen = db.execute("SELECT 1 FROM events WHERE id_webhook_data = ?", (wid,)).fetchone()
@@ -445,6 +463,11 @@ class Store:
         with self._conn() as db:
             return {name: db.execute(sql).fetchone()[0] for name, sql in queries.items()}
 
+    def set_aside(self) -> dict[str, int]:
+        """Connections, accounts and transactions of other Powens users: kept in the file, never served (#54)."""
+        with self._conn() as db:
+            return _set_aside(db)
+
     # --- investments from the Powens API (after a sync webhook)
 
     def replace_investments(
@@ -561,7 +584,11 @@ class Store:
             latest = db.execute("SELECT COALESCE(MAX(seq), 0) FROM user_data").fetchone()[0]
             got = db.execute(
                 "SELECT seq, kind, item, field, value, source, updated_at FROM user_data"
-                " WHERE seq > ? ORDER BY seq LIMIT ?",
+                " WHERE seq > ?"
+                " AND NOT (kind = 'account' AND CAST(item AS INTEGER) IN (SELECT id FROM other_accounts))"
+                " AND NOT (kind = 'transaction' AND CAST(item AS INTEGER) IN"
+                " (SELECT id FROM transactions WHERE id_account IN (SELECT id FROM other_accounts)))"
+                " ORDER BY seq LIMIT ?",
                 (after, limit + 1),
             ).fetchall()
         rows = [dict(r) | {"item": json.loads(r["item"]), "value": _loads(r["value"])} for r in got[:limit]]
@@ -573,7 +600,11 @@ class Store:
             latest = db.execute("SELECT COALESCE(MAX(id), 0) FROM edit_log").fetchone()[0]
             got = db.execute(
                 "SELECT id AS seq, kind, item, field, new_value, actor, made_at, applied_at FROM edit_log"
-                " WHERE id > ? ORDER BY id LIMIT ?",
+                " WHERE id > ?"
+                " AND NOT (kind = 'account' AND CAST(item AS INTEGER) IN (SELECT id FROM other_accounts))"
+                " AND NOT (kind = 'transaction' AND CAST(item AS INTEGER) IN"
+                " (SELECT id FROM transactions WHERE id_account IN (SELECT id FROM other_accounts)))"
+                " ORDER BY id LIMIT ?",
                 (after, limit + 1),
             ).fetchall()
         rows = []
@@ -935,10 +966,13 @@ def _rules(db: sqlite3.Connection) -> dict[str, tuple[Criteria, Outcome]]:
 
 def _rule_accounts(db: sqlite3.Connection, only: list[int] | None = None) -> list[sqlite3.Row]:
     """What a rule can look at, per account (all of them, or `only` these ids), by id."""
-    sql = "SELECT a.id, a.name, a.iban, c.connector FROM accounts a LEFT JOIN connections c ON c.id = a.id_connection"
+    sql = (
+        "SELECT a.id, a.name, a.iban, c.connector FROM accounts a LEFT JOIN connections c ON c.id = a.id_connection"
+        " WHERE a.id NOT IN (SELECT id FROM other_accounts)"
+    )
     if only is None:
         return db.execute(sql + " ORDER BY a.id").fetchall()
-    rows = [db.execute(sql + " WHERE a.id = ?", (i,)).fetchone() for i in sorted(set(only))]
+    rows = [db.execute(sql + " AND a.id = ?", (i,)).fetchone() for i in sorted(set(only))]
     return [r for r in rows if r is not None]
 
 
@@ -959,7 +993,10 @@ def _rule_error(db: sqlite3.Connection, item: str, v: dict[str, Any]) -> str | N
     connector = criteria[0]
     if (
         connector is not None
-        and not db.execute("SELECT 1 FROM connections WHERE connector = ?", (connector,)).fetchone()
+        and not db.execute(
+            "SELECT 1 FROM connections WHERE connector = ? AND id NOT IN (SELECT id FROM other_connections)",
+            (connector,),
+        ).fetchone()
     ):
         return "unknown connector"
     others = {rid: r for rid, r in _rules(db).items() if rid != item and r[1] != outcome}
@@ -1249,10 +1286,18 @@ STATE_CHECK: dict[str, Any] = {
 SQLITE_INT = range(-(2**63), 2**63)
 ITEM_EXISTS = {
     "account": lambda db, item: (
-        _sqlite_id(item) and db.execute("SELECT 1 FROM accounts WHERE id = ?", (item,)).fetchone() is not None
+        _sqlite_id(item)
+        and db.execute(
+            "SELECT 1 FROM accounts WHERE id = ? AND id NOT IN (SELECT id FROM other_accounts)", (item,)
+        ).fetchone()
+        is not None
     ),
     "transaction": lambda db, item: (
-        _sqlite_id(item) and db.execute("SELECT 1 FROM transactions WHERE id = ?", (item,)).fetchone() is not None
+        _sqlite_id(item)
+        and db.execute(
+            "SELECT 1 FROM transactions WHERE id = ? AND id_account NOT IN (SELECT id FROM other_accounts)", (item,)
+        ).fetchone()
+        is not None
     ),
     # created by the phone: any well-formed client id
     "manual": lambda db, item: _client_id(item),
@@ -1359,26 +1404,80 @@ def _write(
 # --- event handlers (payload shapes: docs.powens.com, API reference "Connections" / "Bank accounts")
 
 
+def _set_aside(db: sqlite3.Connection) -> dict[str, int]:
+    """How many connections, accounts and transactions of other users the store holds and never serves."""
+    return {
+        "connections": db.execute(
+            "SELECT COUNT(*) FROM connections WHERE id IN (SELECT id FROM other_connections)"
+        ).fetchone()[0],
+        "accounts": db.execute("SELECT COUNT(*) FROM accounts WHERE id IN (SELECT id FROM other_accounts)").fetchone()[
+            0
+        ],
+        "transactions": db.execute(
+            "SELECT COUNT(*) FROM transactions WHERE id_account IN (SELECT id FROM other_accounts)"
+        ).fetchone()[0],
+    }
+
+
+def _is_id(v: Any) -> bool:
+    return type(v) is int
+
+
 def _other_users_event(
     db: sqlite3.Connection, current_user: Callable[[], int | None] | None, event: str, payload: dict[str, Any]
-) -> bool:
-    """See `Store.is_other_users`. The temp views of `_conn` hold the stored side; without a configured user
-    they are empty and only an explicit `user.id` could differ, which needs a user to compare with."""
+) -> int | None:
+    """The Powens user (id) this webhook belongs to if it is not the configured one, else None (see
+    `Store.refuse_other_user`). The event's own user comes first: top-level `id_user` (account events,
+    `CONNECTION_DELETED`, checked on the host) or `user.id` (`CONNECTION_SYNCED`, `_on_connection_synced`). Only
+    when it names none is the owner looked up from what is stored or remembered (`other_connections`,
+    `other_accounts`). Without a configured user nothing is refused."""
     uid = current_user() if current_user else None
-    if type(uid) is not int:
-        return False
+    if not _is_id(uid):
+        return None
     user = payload.get("user")
-    if isinstance(user, dict) and type(user.get("id")) is int and user["id"] != uid:
-        return True
+    named = payload.get("id_user")
+    if not _is_id(named) and isinstance(user, dict):
+        named = user.get("id")
     conn = payload.get("connection")
     conn_id = conn.get("id") if isinstance(conn, dict) else payload.get("id_connection")
-    in_connection = event.startswith("CONNECTION") or "id_connection" in payload
-    known = db.execute("SELECT 1 FROM other_connections WHERE id = ?", (conn_id,)).fetchone()
-    if in_connection and conn_id is not None and known:
-        return True
-    if event.startswith("ACCOUNT") and payload.get("id") is not None:
-        return db.execute("SELECT 1 FROM other_accounts WHERE id = ?", (payload["id"],)).fetchone() is not None
-    return False
+    is_account_event = event.startswith("ACCOUNT")
+    if _is_id(named):
+        if named == uid:
+            return None
+        _remember(db, named, conn_id, payload, is_account_event)
+        return named
+    if _is_id(conn_id) and db.execute("SELECT 1 FROM other_connections WHERE id = ?", (conn_id,)).fetchone():
+        return _owner(db, "connection", conn_id)
+    known = db.execute("SELECT 1 FROM other_accounts WHERE id = ?", (payload.get("id"),)).fetchone()
+    if is_account_event and _is_id(payload.get("id")) and known:
+        return _owner(db, "account", payload["id"])
+    return None
+
+
+def _remember(db: sqlite3.Connection, owner: int, conn_id: Any, payload: dict[str, Any], is_account: bool) -> None:
+    """Record the ids (never a field) this refused event names as `owner`'s."""
+    ids = [("connection", conn_id)]
+    if is_account:
+        ids.append(("account", payload.get("id")))
+    conn = payload.get("connection")
+    for acc in (conn.get("accounts") if isinstance(conn, dict) else None) or []:
+        if isinstance(acc, dict):
+            ids.append(("account", acc.get("id")))
+    for kind, i in ids:
+        if _is_id(i):
+            db.execute("INSERT OR REPLACE INTO other_user_ids (kind, id, id_user) VALUES (?, ?, ?)", (kind, i, owner))
+
+
+def _owner(db: sqlite3.Connection, kind: str, i: int) -> int:
+    """Owner of a stored or remembered id. Never None here: `other_*` only hold ids with a non-null user."""
+    row = db.execute("SELECT id_user FROM other_user_ids WHERE kind = ? AND id = ?", (kind, i)).fetchone()
+    if row is None and kind == "connection":
+        row = db.execute("SELECT id_user FROM connections WHERE id = ?", (i,)).fetchone()
+    if row is None and kind == "account":
+        row = db.execute(
+            "SELECT c.id_user FROM accounts a JOIN connections c ON c.id = a.id_connection WHERE a.id = ?", (i,)
+        ).fetchone()
+    return row[0] if row and row[0] is not None else -1
 
 
 def _upsert_connection(db: sqlite3.Connection, conn: dict[str, Any], id_user: int | None) -> None:
