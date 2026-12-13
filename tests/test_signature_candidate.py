@@ -117,7 +117,7 @@ def test_refused_signature_logs_the_event_only(client, caplog):  # noqa: F811
     body = json.dumps(SYNCED).encode()
     headers = signed(PATH, body, secret="wrong")
     assert client.post(PATH, content=body, headers=headers).status_code == 401
-    assert webhook_lines(caplog) == ["webhook CONNECTION_SYNCED refused: bad or missing signature"]
+    assert webhook_lines(caplog) == ["webhook CONNECTION_SYNCED refused: HMAC mismatch"]
 
 
 @pytest.mark.parametrize("bad", [b"\x1f\x8b\x08\x00", gzip.compress(b"{}")[:-6], b"\x1f\x8b" + b"x" * 20])

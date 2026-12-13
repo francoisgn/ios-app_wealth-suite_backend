@@ -92,6 +92,17 @@ class PowensClient:
             self._check(self.http.put(f"/users/me/connections/{cid}", headers=auth))
         return ids
 
+    def connections(self) -> list[dict[str, Any]]:
+        """The user's connections as Powens lists them (`id`, `state`, `last_update`, ...); entries without an
+        integer id are dropped.
+
+        docs.powens.com, API reference "Connections": `GET /users/{userId}/connections`, answer `connections`. The
+        Connection object has no in-progress indicator: `state` is set after a failed update only, `last_update` is
+        the last successful one.
+        """
+        found = self._whole_list("/users/me/connections", "connections")
+        return [c for c in found if isinstance(c, dict) and type(c.get("id")) is int]
+
     # --- investments (docs.powens.com: API reference "Investments", guide "Wealth and loans")
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:

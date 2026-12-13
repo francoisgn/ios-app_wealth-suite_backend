@@ -62,3 +62,17 @@ def match(
             if ok and found is None:
                 found = f"{e_name}/{b_name}"
     return found
+
+
+def refusal(*, date: str | None, signature: str | None, now: datetime, max_skew_seconds: int) -> str:
+    """Why `match` found nothing, for the log (#53): a fixed phrase, never the signature, the date or the body."""
+    if not signature:
+        return "missing BI-Signature"
+    if not date:
+        return "missing BI-Signature-Date"
+    signed_at = parse_date(date)
+    if signed_at is None:
+        return "unreadable date"
+    if abs((now - signed_at).total_seconds()) > max_skew_seconds:
+        return "stale date"
+    return "HMAC mismatch"
