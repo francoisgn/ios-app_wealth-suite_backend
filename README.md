@@ -80,7 +80,7 @@ cases:
 
 | Case | When | Entry |
 |---|---|---|
-| (a) first sync | Powens lists the connection (`GET /users/me/connections?expand=connector`) with a null `last_update` and this store has never received it: the first sync after an add | `id`, `connector` (the name Powens gives, else `null`), `state` as Powens gives it, `error: null`, `last_update: null`, `syncing: true` |
+| (a) first sync | Powens lists the connection (`GET /users/me/connections?expand=connector`) with a null `state` and a null `last_update`, and this store has never received it: the first sync after an add | `id`, `connector` (the name Powens gives, else `null`), `state` as Powens gives it, `error: null`, `last_update: null`, `syncing: true` |
 | (b) sync requested | `POST /api/sync` asked Powens to refresh the connection and no accepted `CONNECTION_SYNCED` has arrived for it since | the stored entry, plus `syncing: true` |
 
 - (b) is bounded: it drops at the first accepted `CONNECTION_SYNCED`, or else after `SYNC_TIMEOUT_SECONDS` = 600
@@ -88,19 +88,24 @@ cases:
   from showing a connection as syncing forever. (Powens' `background` option, which says to poll the connection,
   belongs to the update call, `POST`; this backend refreshes with `PUT`, "Sync a connection", so it is no basis for
   the timeout.)
-- (a) ends when the first `CONNECTION_SYNCED` is accepted, or as soon as Powens gives the connection a `last_update`:
-  a connection Powens already synced whose webhook was lost or refused is listed with Powens' `last_update` and
-  `syncing: false`, so the app never shows "first sync running" for good. A connection Powens lists with a null
-  `last_update` that never delivers stays `syncing: true`; its Powens `state` says why.
+- (a) ends when the first `CONNECTION_SYNCED` is accepted, or as soon as Powens sets a `state` or a `last_update`.
+  Powens sets `state` "If the last update failed" and `last_update` is the "Last successful update"
+  ([connections](https://docs.powens.com/api-reference/user-connections/connections)). So a connection Powens lists
+  with any `state` (`wrongpass`, `validating`, an unknown one, ...) or with a `last_update` is not a first sync running:
+  it is listed with Powens' `state` and `last_update` passed through and `syncing: false`, and the app shows its
+  words and Repair, never "First sync running…" for good, even when its webhook was lost or refused. Only a
+  connection with both null and no webhook yet is `syncing: true`, and it stays so until one of the above happens.
 - Once a webhook is accepted, the connection is listed once, in its stored state, `syncing` false.
 - The webview `connect` flow is case (a). A `reconnect` ends in the app, which the backend never sees: the app calls
   `POST /api/sync` after a completed reconnect, and the connection is then case (b).
-- Listing the connections calls Powens with the stored user token, with its own timeout of 3 s (the client's other
-  calls keep 30 s), and keeps a success for 5 s (`LIST_TIMEOUT_SECONDS`, `LIST_TTL_SECONDS`, `powens.py`): the app
-  polls, Powens is asked at most once per 5 s. `expand=connector` is the documented way to get the connector name
+- Listing the connections calls Powens with the stored user token, with its own timeout of 3 s per phase
+  (connect, read, write, pool; DNS resolution is not covered; there is no total deadline; the client's other calls
+  keep 30 s), and keeps a success for 5 s for the Powens user it was read for (`LIST_TIMEOUT_SECONDS`,
+  `LIST_TTL_SECONDS`, `powens.py`; a replaced user file never serves the old user's list): the app polls, Powens is
+  asked at most once per 5 s. `expand=connector` is the documented way to get the connector name
   ([API design, "Responses expansion"](https://docs.powens.com/api-reference/overview/api-design)). If Powens fails,
-  hangs or the token is unavailable (no Powens user yet), the answer comes from the store alone, with no case (a)
-  entry, and the failure is logged (route and status, never a body or a token); the app gets no error.
+  hangs, the user file is unreadable or the token is unavailable (no Powens user yet), the answer comes from the store alone, with no case (a)
+  entry, and the failure is logged (route and status, or the error type alone; never a body, a file's content or a token); the app gets no error.
 
 ### Owner rules
 

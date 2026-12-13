@@ -197,6 +197,9 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
         except PowensError as e:
             log.warning("summary: Powens connections not listed, answering from the store: %s", e)
             listed = None
+        except Exception as e:  # noqa: BLE001 - an unreadable user file or token: type only, never its content
+            log.warning("summary: Powens connections not listed (%s), answering from the store", type(e).__name__)
+            listed = None
         return JSONResponse(store.summary() | {"connections": store.connections(listed)})
 
     async def api_accounts(request: Request) -> JSONResponse:

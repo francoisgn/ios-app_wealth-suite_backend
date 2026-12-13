@@ -24,8 +24,9 @@ class PowensError(RuntimeError):
 
 # docs.powens.com, API design, "Lists pagination": lists are paged, "limit has a maximum value of 1000"
 PAGE_LIMIT = 1000
-# #53: the connections list is read on every `GET /api/summary`; it must never outlast the app's own 30 s request
-# timeout, and the app polls every few seconds, so a success is kept briefly
+# #53: the connections list is read on every `GET /api/summary`, and the app's own request timeout is 30 s. httpx
+# applies this timeout to each phase (connect, read, write, pool) separately, and DNS resolution is not covered: it is
+# not a total deadline. The app polls every few seconds, so a success is kept briefly, per Powens user.
 LIST_TIMEOUT_SECONDS = 3.0
 LIST_TTL_SECONDS = 5.0
 
@@ -36,7 +37,7 @@ class PowensClient:
         self.http = httpx.Client(base_url=settings.api_base, timeout=30, transport=transport)
         self.list_ttl = LIST_TTL_SECONDS
         self.clock: Callable[[], float] = time.monotonic
-        self._listed: tuple[float, list[dict[str, Any]]] | None = None
+        self._listed: tuple[Any, float, list[dict[str, Any]]] | None = None  # (user id, read at, list)
 
     # --- user token
 
@@ -103,7 +104,9 @@ class PowensClient:
 
     def connections(self) -> list[dict[str, Any]]:
         """The user's connections as Powens lists them (`id`, `state`, `last_update`, `connector.name`, ...); entries
-        without an integer id are dropped. Short timeout, and a success is kept `list_ttl` seconds (#53).
+        without an integer id are dropped. Timeout of 3 s per phase (no total deadline, DNS not covered); a success is
+        kept `list_ttl` seconds for the Powens user it was read for (#53). An unreadable user file raises: the caller
+        answers without Powens.
 
         docs.powens.com, API reference "Connections": `GET /users/{userId}/connections`, answer `connections`; the
         Connection object has no in-progress indicator (`state` is set after a failed update only, `last_update` is
@@ -111,13 +114,17 @@ class PowensClient:
         expansion" (`expand` query parameter, comma-separated).
         """
         now = self.clock()
-        if self._listed is not None and now - self._listed[0] < self.list_ttl:
-            return self._listed[1]
+        user = self.user()
+        uid = user.get("id_user") if isinstance(user, dict) else None
+        if uid is not None and self._listed is not None:
+            cached_uid, read_at, cached = self._listed
+            if cached_uid == uid and now - read_at < self.list_ttl:
+                return cached
         found = self._whole_list(
             "/users/me/connections", "connections", extra={"expand": "connector"}, timeout=LIST_TIMEOUT_SECONDS
         )
         ok = [c for c in found if isinstance(c, dict) and type(c.get("id")) is int]
-        self._listed = (now, ok)
+        self._listed = (uid, now, ok)
         return ok
 
     # --- investments (docs.powens.com: API reference "Investments", guide "Wealth and loans")
