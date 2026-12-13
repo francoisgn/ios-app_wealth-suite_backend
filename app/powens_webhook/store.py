@@ -1688,7 +1688,9 @@ def _on_account_found(db: sqlite3.Connection, payload: dict[str, Any]) -> None:
     (the discovery date: "New accounts are disabled by default") and `type` only (bank-accounts.md, "Account found",
     lines 167-173). An account the store does not hold is added with those fields, so it is listed (disabled, out of
     the totals); one it holds is left as it is: the event has nothing it lacks, and a replay must not disable an
-    account that was enabled since. Name and balance come with its next sync."""
+    account that was enabled since. Name and balance come with `ACCOUNT_ENABLED`: Powens does not sync a disabled
+    account (bank-accounts.md, `disabled` property line 183, "Life cycle" lines 92-113, and "Accounts fetched" line 122,
+    "the activated bank accounts")."""
     if not _is_id(payload.get("id")):
         return
     conn_id = payload.get("id_connection")
@@ -1706,21 +1708,27 @@ def _on_account_found(db: sqlite3.Connection, payload: dict[str, Any]) -> None:
 
 def _on_account_enabled(db: sqlite3.Connection, payload: dict[str, Any]) -> None:
     """Powens: "emitted after a bank account was enabled. The `disabled` property in the request will be `null`"
-    (bank-accounts.md, "Account enabled", lines 161-165): the counterpart of `ACCOUNT_DISABLED`. A stored account is
-    counted again; its transactions and positions, which Powens deleted when it was disabled, come back with its
-    next sync. An unknown account, a payload that still carries a `disabled` date, or an account no longer found at
-    the bank (`deleted`) changes nothing (the id is logged, never a field)."""
+    (bank-accounts.md, "Account enabled", lines 161-165): the counterpart of `ACCOUNT_DISABLED`. The payload is a
+    BankAccount object and is applied like an `ACCOUNT_SYNCED` one (`_upsert_account`, the one mapping): a disabled
+    account is not synchronized (the `disabled` property, line 183; "Life cycle", lines 92-113), so a stub made by
+    `ACCOUNT_FOUND` has no name, balance or currency until this event brings them. Its transactions and positions,
+    which Powens deleted when it was disabled, come back with its next sync. An unknown account, a payload that
+    still carries a `disabled` date, or an account no longer found at the bank (`deleted`) changes nothing (the id
+    is logged, never a field)."""
     acc_id = payload.get("id")
     if not _is_id(acc_id):
         return
-    if db.execute("SELECT 1 FROM accounts WHERE id = ?", (acc_id,)).fetchone() is None:
+    stored = db.execute("SELECT id_connection FROM accounts WHERE id = ?", (acc_id,)).fetchone()
+    if stored is None:
         log.info("ACCOUNT_ENABLED for account %s ignored: the store does not hold it (event kept raw)", acc_id)
         return
     if payload.get("disabled") or payload.get("deleted"):
         log.info("ACCOUNT_ENABLED for account %s ignored: the payload says it is still disabled or deleted", acc_id)
         return
-    db.execute("UPDATE accounts SET disabled = 0 WHERE id = ?", (acc_id,))
-    _record_balance(db, acc_id)
+    acc = dict(payload)
+    if not _is_id(acc.get("id_connection")):
+        acc["id_connection"] = stored["id_connection"]  # never unlink the account from its connection
+    _upsert_account(db, acc)
 
 
 def _on_connection_deleted(db: sqlite3.Connection, payload: dict[str, Any]) -> None:

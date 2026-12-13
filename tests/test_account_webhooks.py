@@ -1,8 +1,9 @@
 """ACCOUNTS_FETCHED, ACCOUNT_FOUND and ACCOUNT_ENABLED update the state (#60).
 
 Every payload is built from the properties Powens documents, nothing more
-(docs.powens.com/api-reference/products/data-aggregation/bank-accounts.md, file read 2026-12-13, section "Webhooks"):
-- ACCOUNTS_FETCHED, lines 118-124: `user`, `connection` with `connector`, `sources` and `accounts` (BankAccount objects);
+(docs.powens.com/api-reference/products/data-aggregation/bank-accounts.md, file read 2026-12-13, "Webhooks"):
+- ACCOUNTS_FETCHED, lines 118-124: `user`, `connection` with `connector`, `sources` and `accounts` (BankAccount
+  objects);
 - ACCOUNT_ENABLED, lines 161-165: a BankAccount object whose `disabled` is null;
 - ACCOUNT_FOUND, lines 167-173: `id`, `id_user`, `id_connection`, `disabled` (the discovery date) and `type`.
 BankAccount properties: same file, "BankAccount object". `id_webhook_data` and `id_user` 7 are the repository's own
@@ -171,13 +172,34 @@ def test_enabled_brings_a_disabled_account_back_into_the_net_worth(powens):
     assert powens.summary()["net_worth"] == {"EUR": 2000}
     assert post(powens.app, "ACCOUNT_ENABLED", ENABLED | {"id": 51, "id_webhook_data": 64}).status_code == 200
     assert accounts(powens)[51]["disabled"] is False
-    assert powens.summary()["net_worth"] == {"EUR": 2800.5} and powens.summary()["accounts"] == 2
+    # the payload's balance (300) replaces the stored one (800.5)
+    assert powens.summary()["net_worth"] == {"EUR": 2300} and powens.summary()["accounts"] == 2
 
 
 def test_enabled_after_found_enables_the_account(powens):
     post(powens.app, "ACCOUNT_FOUND", FOUND)
     post(powens.app, "ACCOUNT_ENABLED", ENABLED)
     assert accounts(powens)[53]["disabled"] is False
+
+
+def test_enabled_after_found_fills_the_account_and_counts_it_in_the_net_worth(powens):
+    post(powens.app, "ACCOUNTS_FETCHED", FETCHED)  # 2800.5 EUR
+    post(
+        powens.app, "ACCOUNT_FOUND", FOUND
+    )  # a stub: no sync fills it before the enable (Powens syncs enabled accounts)
+    assert powens.summary()["net_worth"] == {"EUR": 2800.5}
+    post(powens.app, "ACCOUNT_ENABLED", ENABLED | {"last_update": "2026-12-13 10:00:00"})
+    a = accounts(powens)[53]
+    assert (a["name"], a["balance"], a["currency"], a["type"]) == ("Compte joint", 300, "EUR", "checking")
+    assert a["id_connection"] == 5 and a["last_update"] == "2026-12-13 10:00:00" and a["disabled"] is False
+    s = powens.summary()
+    assert s["net_worth"] == {"EUR": 3100.5} and s["accounts"] == 3  # no "?" currency
+
+
+def test_enabled_without_id_connection_keeps_the_stored_one(powens):
+    post(powens.app, "ACCOUNT_FOUND", FOUND)
+    post(powens.app, "ACCOUNT_ENABLED", {k: v for k, v in ENABLED.items() if k != "id_connection"})
+    assert accounts(powens)[53]["id_connection"] == 5 and accounts(powens)[53]["balance"] == 300
 
 
 def test_enabled_records_the_change_in_the_balance_history(tmp_path):
