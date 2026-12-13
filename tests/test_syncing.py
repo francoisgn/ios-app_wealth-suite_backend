@@ -30,11 +30,15 @@ class Powens:
     def __init__(self, tmp_path, listed=(), user=True):
         self.listed = list(listed)
         self.fail = False
+        self.hang = False
         self.calls = []
         self.settings = settings(tmp_path)
         if user:
             self.settings.user_file.write_text(json.dumps({"id_user": 7, "auth_token": TOKEN}))
         self.client = PowensClient(self.settings, transport=httpx.MockTransport(self.handle))
+        self.client.list_ttl = 0  # no cache unless a test asks for it
+        self.timeouts = []
+        self.params = []
         self.app = TestClient(create_app(self.settings, self.client))
 
     def handle(self, request):
@@ -43,6 +47,10 @@ class Powens:
         if self.fail:
             return httpx.Response(500, json={"description": "LEAK bank body"})
         if request.method == "GET" and request.url.path == "/2.0/users/me/connections":
+            self.timeouts.append(request.extensions["timeout"])
+            self.params.append(dict(request.url.params))
+            if self.hang:
+                raise httpx.ReadTimeout("hang", request=request)
             return httpx.Response(200, json={"connections": self.listed})
         # the investment follow-up of an accepted webhook, and the refresh PUT
         return httpx.Response(200, json={"investments": [], "investmentvalues": []})
@@ -55,8 +63,15 @@ class Powens:
         return self.app.post(PATH, content=body, headers=signed(PATH, body))
 
 
-def listed(cid, state=None):
-    return {"id": cid, "id_user": 7, "id_connector": 40, "state": state, "last_update": None}
+def listed(cid, state=None, last_update=None):
+    return {
+        "id": cid,
+        "id_user": 7,
+        "id_connector": 40,
+        "state": state,
+        "last_update": last_update,
+        "connector": {"id": 40, "name": "Banque Neuve"},
+    }
 
 
 @pytest.fixture
@@ -73,7 +88,7 @@ def by_id(summary):
 
 def test_connection_unknown_to_the_store_is_listed_syncing(powens):
     assert powens.summary()["connections"] == [
-        {"id": 5, "connector": None, "state": None, "error": None, "last_update": None, "syncing": True}
+        {"id": 5, "connector": "Banque Neuve", "state": None, "error": None, "last_update": None, "syncing": True}
     ]
 
 
@@ -86,6 +101,38 @@ def test_powens_state_is_passed_through_untouched(tmp_path):
 def test_unreadable_powens_entries_are_ignored(tmp_path):
     p = Powens(tmp_path, [listed(5), {"id": "x"}, "junk", {"id": True}])
     assert [c["id"] for c in p.summary()["connections"]] == [5]
+
+
+def test_powens_last_update_means_not_syncing_and_passes_through(tmp_path):
+    # a connection Powens already synced, whose webhook was lost or refused (2026-12-11), must not spin forever
+    p = Powens(tmp_path, [listed(5, last_update="2026-12-11 05:07:00")])
+    assert p.summary()["connections"] == [
+        {
+            "id": 5,
+            "connector": "Banque Neuve",
+            "state": None,
+            "error": None,
+            "last_update": "2026-12-11 05:07:00",
+            "syncing": False,
+        }
+    ]
+
+
+def test_connector_name_comes_from_the_expanded_connector(tmp_path):
+    p = Powens(
+        tmp_path,
+        [
+            listed(5) | {"connector": None},
+            listed(6) | {"connector": {"name": 7}},
+            listed(8),
+            listed(9) | {"connector": "x"},
+        ],
+    )
+    assert p.summary()["connections"][0]["connector"] is None
+    assert by_id(p.summary())[6]["connector"] is None
+    assert by_id(p.summary())[8]["connector"] == "Banque Neuve"
+    assert by_id(p.summary())[9]["connector"] is None
+    assert p.params[0] == {"limit": "1000", "expand": "connector"}
 
 
 # --- criterion 2
@@ -116,6 +163,39 @@ def test_powens_failing_answers_from_the_store_and_logs(tmp_path, caplog):
     assert not any(c.get("syncing") for c in got["connections"])
     assert "connections" in caplog.text and "500" in caplog.text
     assert "LEAK" not in caplog.text and TOKEN not in caplog.text
+
+
+def test_powens_hanging_is_cut_short_and_answers_from_the_store(tmp_path, caplog):
+    p = Powens(tmp_path, [listed(5)])
+    p.post_synced()
+    p.hang = True
+    caplog.set_level(logging.INFO, logger="powens_webhook")
+    got = p.summary()
+    assert [c["id"] for c in got["connections"]] == [3]
+    assert "ReadTimeout" in caplog.text and TOKEN not in caplog.text
+    # the list call has its own short timeout, not the client's 30 s
+    assert p.timeouts[-1] == {"connect": 3.0, "read": 3.0, "write": 3.0, "pool": 3.0}
+
+
+def test_list_is_cached_for_a_few_seconds(tmp_path):
+    p = Powens(tmp_path, [listed(5)])
+    now = [100.0]
+    p.client.list_ttl, p.client.clock = 5, lambda: now[0]
+    assert [c["id"] for c in p.summary()["connections"]] == [5]
+    p.listed = [listed(5), listed(6)]
+    now[0] = 104.9
+    assert [c["id"] for c in p.summary()["connections"]] == [5] and len(p.timeouts) == 1
+    now[0] = 105.1
+    assert [c["id"] for c in p.summary()["connections"]] == [5, 6] and len(p.timeouts) == 2
+
+
+def test_a_failed_list_is_not_cached(tmp_path):
+    p = Powens(tmp_path, [listed(5)])
+    p.client.list_ttl = 5
+    p.fail = True
+    assert p.summary()["connections"] == []
+    p.fail = False
+    assert [c["id"] for c in p.summary()["connections"]] == [5]
 
 
 def test_no_user_token_no_syncing_entry_no_error(tmp_path, caplog):

@@ -80,21 +80,27 @@ cases:
 
 | Case | When | Entry |
 |---|---|---|
-| (a) first sync | Powens lists the connection (`GET /users/me/connections`) and this store has never received it: the first sync after an add | `id`, `connector: null` (the list gives `id_connector`, not a name), `state` as Powens gives it, `error: null`, `last_update: null`, `syncing: true` |
+| (a) first sync | Powens lists the connection (`GET /users/me/connections?expand=connector`) with a null `last_update` and this store has never received it: the first sync after an add | `id`, `connector` (the name Powens gives, else `null`), `state` as Powens gives it, `error: null`, `last_update: null`, `syncing: true` |
 | (b) sync requested | `POST /api/sync` asked Powens to refresh the connection and no accepted `CONNECTION_SYNCED` has arrived for it since | the stored entry, plus `syncing: true` |
 
-- (b) is bounded: it drops at the first accepted `CONNECTION_SYNCED`, or else after `SYNC_TIMEOUT_SECONDS` = 600 (10 minutes, `store.py`).
-  Powens documents no sync duration; 10 minutes covers a slow bank and keeps a lost webhook from showing a
-  connection as syncing forever. Powens' own `background` option of the update call also says to poll the
-  connection ([connections](https://docs.powens.com/api-reference/user-connections/connections)).
-- (a) has no timeout: it ends when the first `CONNECTION_SYNCED` is accepted. A connection that Powens lists but
-  never delivers (webhooks off, bank in error) stays `syncing: true`; its Powens `state` says why.
+- (b) is bounded: it drops at the first accepted `CONNECTION_SYNCED`, or else after `SYNC_TIMEOUT_SECONDS` = 600
+  (10 minutes, `store.py`). Powens documents no sync duration; 10 minutes covers a slow bank and keeps a lost webhook
+  from showing a connection as syncing forever. (Powens' `background` option, which says to poll the connection,
+  belongs to the update call, `POST`; this backend refreshes with `PUT`, "Sync a connection", so it is no basis for
+  the timeout.)
+- (a) ends when the first `CONNECTION_SYNCED` is accepted, or as soon as Powens gives the connection a `last_update`:
+  a connection Powens already synced whose webhook was lost or refused is listed with Powens' `last_update` and
+  `syncing: false`, so the app never shows "first sync running" for good. A connection Powens lists with a null
+  `last_update` that never delivers stays `syncing: true`; its Powens `state` says why.
 - Once a webhook is accepted, the connection is listed once, in its stored state, `syncing` false.
-- The webview `connect` and `reconnect` flows are covered by (a) for a new connection; the backend does not see the
-  webview's end (the app's redirect never reaches it), so a reconnect is not flagged until a sync is requested.
-- Listing the connections calls Powens with the stored user token on each `GET /api/summary`. If Powens fails or the
-  token is unavailable (no Powens user yet), the answer comes from the store alone, with no case (a) entry, and the
-  failure is logged (route and status, never a body or a token); the app gets no error.
+- The webview `connect` flow is case (a). A `reconnect` ends in the app, which the backend never sees: the app calls
+  `POST /api/sync` after a completed reconnect, and the connection is then case (b).
+- Listing the connections calls Powens with the stored user token, with its own timeout of 3 s (the client's other
+  calls keep 30 s), and keeps a success for 5 s (`LIST_TIMEOUT_SECONDS`, `LIST_TTL_SECONDS`, `powens.py`): the app
+  polls, Powens is asked at most once per 5 s. `expand=connector` is the documented way to get the connector name
+  ([API design, "Responses expansion"](https://docs.powens.com/api-reference/overview/api-design)). If Powens fails,
+  hangs or the token is unavailable (no Powens user yet), the answer comes from the store alone, with no case (a)
+  entry, and the failure is logged (route and status, never a body or a token); the app gets no error.
 
 ### Owner rules
 

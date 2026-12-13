@@ -413,8 +413,9 @@ class Store:
         self, listed: list[dict[str, Any]] | None = None, now: datetime | None = None
     ) -> list[dict[str, Any]]:
         """The stored connections, each with `syncing` (#53), then the ones Powens `listed` that the store has never
-        received, as `syncing` entries with `last_update` null (`state` as Powens gives it, no connector name: the
-        list carries an id_connector only). `listed` None: Powens was not asked or failed, the store answers alone."""
+        received: `state`, `last_update` and the connector name (`expand=connector`) as Powens gives them, `syncing`
+        only while Powens' `last_update` is null (its first sync has not ended).
+        `listed` None: Powens was not asked or failed, the store answers alone."""
         now = now or datetime.now(UTC)
         with self._conn() as db:
             rows = db.execute(
@@ -433,15 +434,18 @@ class Store:
         for c in listed or []:
             if c["id"] not in known:
                 known.add(c["id"])
-                state = c.get("state")
+                conn = c.get("connector")
+                state, name = c.get("state"), conn.get("name") if isinstance(conn, dict) else None
+                last = c.get("last_update")
                 out.append(
                     {
                         "id": c["id"],
-                        "connector": None,
+                        "connector": name if isinstance(name, str) else None,
                         "state": state if isinstance(state, str) else None,
                         "error": None,
-                        "last_update": None,
-                        "syncing": True,
+                        "last_update": last if isinstance(last, str) else None,
+                        # Powens has already synced it once (a webhook was lost or refused): no first sync running
+                        "syncing": not isinstance(last, str),
                     }
                 )
         return out
