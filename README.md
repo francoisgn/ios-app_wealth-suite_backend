@@ -48,7 +48,7 @@ user, one host, no third-party hosting of bank data.
 
 | Route | Access | What |
 |---|---|---|
-| `POST /webhook/{EVENT}` | public, `BI-Signature` + `BI-Signature-Date` (±5 min) | a refused one answers 401 and logs why, never the signature or the body: `missing BI-Signature`, `missing BI-Signature-Date`, `unreadable date`, `stale date` or `HMAC mismatch`; store the event; `CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED` update the state, others are kept raw. After a new `CONNECTION_SYNCED` or `ACCOUNT_SYNCED`, once Powens is answered, the investments of that connection or account are read again from the Powens API ([Investments](#investments)) |
+| `POST /webhook/{EVENT}` | public, `BI-Signature` + `BI-Signature-Date` (±5 min) | a refused one answers 401 and logs why, never the signature or the body: `missing BI-Signature`, `missing BI-Signature-Date`, `unreadable date`, `stale date` or `HMAC mismatch`; store the event; `CONNECTION_SYNCED`, `ACCOUNTS_FETCHED`, `ACCOUNT_SYNCED`, `ACCOUNT_FOUND`, `ACCOUNT_ENABLED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED` update the state ([Account webhooks](#account-webhooks)), others are kept raw. After a new `CONNECTION_SYNCED` or `ACCOUNT_SYNCED`, once Powens is answered, the investments of that connection or account are read again from the Powens API ([Investments](#investments)) |
 | `GET /api/summary` | mTLS | net worth per currency, account count, `connections` (their state, and which ones are syncing: [Connections syncing](#connections-syncing)), last webhook, `oldest_transaction_date` (ISO date or null: the earliest date among the live transactions of the accounts in the totals; disabled or deleted accounts and tombstoned transactions do not count) |
 | `GET /api/accounts` | mTLS | accounts (balance, type, connector); an account Powens marks `deleted` (no longer found at the bank) is reported `disabled` and leaves the net worth, its positions are served `deleted` in `/api/investments`, its transactions stay; `display` is the Powens flag as sent (true, false or null: hidden in the Powens webview), the app decides, the totals ignore it; `loan` is `null`, or for a loan account the Powens loan details ([Loans and pockets](#loans-and-pockets)) |
 | `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000; each has `id`, `id_account`, `date`, `value`, `wording` and `type` (the Powens transaction type as received, `null` if absent; Powens may add values, keep a fallback) |
@@ -64,6 +64,22 @@ user, one host, no third-party hosting of bank data.
 | `POST /api/webview/{connect,reconnect,manage}` | mTLS | Powens webview URL with a single-use code (`reconnect` needs `?connection_id=`) |
 | `POST /api/sync` | mTLS | asks Powens to refresh every connection (data comes back by webhook); each connection then counts as syncing until its next `CONNECTION_SYNCED` ([Connections syncing](#connections-syncing)) |
 | `GET /healthz` | container only | liveness |
+
+### Account webhooks
+
+Powens events that make accounts appear sooner and stay accurate. The payloads are those of the
+[bank accounts reference](https://docs.powens.com/api-reference/products/data-aggregation/bank-accounts.md) (file read
+2026-12-13, "Webhooks": `ACCOUNTS_FETCHED` lines 118-124, `ACCOUNT_ENABLED` 161-165, `ACCOUNT_FOUND` 167-173) and the
+[webhooks guide](https://docs.powens.com/documentation/integration-guides/webhooks.md) ("Available webhook events",
+line 24). Each is subscribed in the console like the others (`/webhook/<EVENT>`, HMAC provider). An event is applied
+once per `id_webhook_data`; a payload without an integer `id` (the account's, or the connection's for
+`ACCOUNTS_FETCHED`) is stored raw and changes nothing.
+
+| Event | Payload (Powens) | Effect |
+|---|---|---|
+| `ACCOUNTS_FETCHED` | "emitted during a sync after bank accounts have been synchronized, but before the transactions are processed": `user`, `connection` (with `connector`, `sources`, `accounts`: the activated *BankAccount* objects that were synced) | the connection and its accounts are stored or updated in place, like `CONNECTION_SYNCED` minus the sync mark: `/api/accounts` lists them and `/api/summary` lists the connection before the first sync ends. A connection with no accepted `CONNECTION_SYNCED` yet and no Powens `state` is `syncing: true` until its first one or `SYNC_TIMEOUT_SECONDS` ([Connections syncing](#connections-syncing)); a list item without an integer `id` is skipped |
+| `ACCOUNT_FOUND` | "emitted after a **new** bank account was discovered", with `id`, `id_user`, `id_connection`, `disabled` ("New accounts are disabled by default", so the discovery date) and `type` only | an account the store does not hold is added with those fields: listed in `/api/accounts` with `disabled: true`, so outside the totals, name and balance `null` until its next sync. An account already stored is left as it is (the event carries nothing the store lacks, and replaying it must not disable an enabled account) |
+| `ACCOUNT_ENABLED` | "emitted after a bank account was enabled. The `disabled` property in the request will be `null`": a *BankAccount* object | the counterpart of `ACCOUNT_DISABLED`: a stored account becomes enabled and counted in the net worth again (a `deleted` one stays out). Its transactions and positions, which Powens deleted at the disabling, come back with its next `ACCOUNT_SYNCED` / `CONNECTION_SYNCED`. An unknown account, or a payload whose `disabled` is not null: nothing changes, one log line with the id |
 
 ### Connections syncing
 
@@ -95,7 +111,11 @@ cases:
   it is listed with Powens' `state` and `last_update` passed through and `syncing: false`, and the app shows its
   words and Repair, never "First sync running…" for good, even when its webhook was lost or refused. Only a
   connection with both null and no webhook yet is `syncing: true`, and it stays so until one of the above happens.
-- Once a webhook is accepted, the connection is listed once, in its stored state, `syncing` false.
+- Once a webhook is accepted, the connection is listed once, in its stored state, `syncing` false, with one exception:
+  an `ACCOUNTS_FETCHED` ([Account webhooks](#account-webhooks)) makes the store know a connection whose first sync is
+  still running (unless Powens gives it a `state`): it is stored with `syncing: true` from that moment, which ends at
+  the first accepted `CONNECTION_SYNCED` or after `SYNC_TIMEOUT_SECONDS`, like (b). Case (a) is then over, and the
+  accounts are already in `/api/accounts`.
 - The webview `connect` flow is case (a). A `reconnect` ends in the app, which the backend never sees: the app calls
   `POST /api/sync` after a completed reconnect, and the connection is then case (b).
 - Listing the connections calls Powens with the stored user token, with its own timeout of 3 s per phase
@@ -369,7 +389,8 @@ anymore after this"): the script never prints it and refuses to run if `webhook-
 Console → Webhooks: one per event, URL `https://wealth.<domain>.<tld>/webhook/<EVENT>`, each associated with the
 HMAC provider (the association is made in the console, per the
 [webhooks guide](https://docs.powens.com/documentation/integration-guides/webhooks)):
-`CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED`, `USER_DELETED`.
+`CONNECTION_SYNCED`, `ACCOUNTS_FETCHED`, `ACCOUNT_SYNCED`, `ACCOUNT_FOUND`, `ACCOUNT_ENABLED`, `CONNECTION_DELETED`,
+`ACCOUNT_DISABLED`, `USER_DELETED`.
 
 ### 5. Client CA, deploy, secrets, Powens user
 

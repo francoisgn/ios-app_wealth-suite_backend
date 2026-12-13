@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
 import sqlite3
@@ -15,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from . import extras
+
+log = logging.getLogger("powens_webhook.store")
 
 SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -1630,27 +1633,94 @@ def _delete_connection(db: sqlite3.Connection, conn_id: int) -> None:
     db.execute("DELETE FROM connections WHERE id = ?", (conn_id,))
 
 
-def _on_connection_synced(db: sqlite3.Connection, payload: dict[str, Any]) -> None:
-    conn = payload.get("connection") or {}
-    if "id" not in conn:
-        return
+def _apply_connection(db: sqlite3.Connection, payload: dict[str, Any], conn: dict[str, Any]) -> None:
+    """Store the connection of a `CONNECTION_SYNCED` or `ACCOUNTS_FETCHED` payload and the accounts it lists
+    (`connection.accounts`, BankAccount objects), each updated in place: one row per id. A list item that is not an
+    object with an integer `id` is skipped."""
     user = payload.get("user") or {}
     _upsert_connection(db, conn, user.get("id"))
-    db.execute(
-        "INSERT INTO sync_state (id_connection, synced_at) VALUES (?, ?)"
-        " ON CONFLICT (id_connection) DO UPDATE SET synced_at = excluded.synced_at",
-        (conn["id"], _now()),
-    )
     for acc in conn.get("accounts") or []:
+        if not isinstance(acc, dict) or not _is_id(acc.get("id")):
+            continue
         acc.setdefault("id_connection", conn["id"])
         _upsert_account(db, acc)
     # the connector may have changed name: accounts of the connection absent from this payload follow the rules too
     _assign_by_rules(db, [r[0] for r in db.execute("SELECT id FROM accounts WHERE id_connection = ?", (conn["id"],))])
 
 
+def _on_connection_synced(db: sqlite3.Connection, payload: dict[str, Any]) -> None:
+    conn = payload.get("connection") or {}
+    if "id" not in conn:
+        return
+    db.execute(
+        "INSERT INTO sync_state (id_connection, synced_at) VALUES (?, ?)"
+        " ON CONFLICT (id_connection) DO UPDATE SET synced_at = excluded.synced_at",
+        (conn["id"], _now()),
+    )
+    _apply_connection(db, payload, conn)
+
+
+def _on_accounts_fetched(db: sqlite3.Connection, payload: dict[str, Any]) -> None:
+    """Powens: "emitted during a sync after bank accounts have been synchronized, but before the transactions are
+    processed" (bank-accounts.md, "Accounts fetched", lines 118-124). The connection and its accounts are stored
+    like a `CONNECTION_SYNCED`, without its sync mark: the sync is not over. A connection that has had no accepted
+    `CONNECTION_SYNCED` and that Powens does not report as failed (`state`) is syncing from now on, until its first
+    one or `SYNC_TIMEOUT_SECONDS` (the stored entry takes over from case (a) of #53)."""
+    conn = payload.get("connection")
+    if not isinstance(conn, dict) or not _is_id(conn.get("id")):
+        return
+    _apply_connection(db, payload, conn)
+    if not isinstance(conn.get("state"), str):
+        db.execute(
+            "INSERT INTO sync_state (id_connection, requested_at) VALUES (?, ?)"
+            " ON CONFLICT (id_connection) DO UPDATE SET requested_at = excluded.requested_at WHERE synced_at IS NULL",
+            (conn["id"], _now()),
+        )
+
+
 def _on_account_synced(db: sqlite3.Connection, payload: dict[str, Any]) -> None:
     if "id" in payload:
         _upsert_account(db, payload)
+
+
+def _on_account_found(db: sqlite3.Connection, payload: dict[str, Any]) -> None:
+    """Powens: "emitted after a new bank account was discovered", with `id`, `id_user`, `id_connection`, `disabled`
+    (the discovery date: "New accounts are disabled by default") and `type` only (bank-accounts.md, "Account found",
+    lines 167-173). An account the store does not hold is added with those fields, so it is listed (disabled, out of
+    the totals); one it holds is left as it is: the event has nothing it lacks, and a replay must not disable an
+    account that was enabled since. Name and balance come with its next sync."""
+    if not _is_id(payload.get("id")):
+        return
+    conn_id = payload.get("id_connection")
+    db.execute(
+        "INSERT OR IGNORE INTO accounts (id, id_connection, type, disabled, raw) VALUES (?, ?, ?, ?, ?)",
+        (
+            payload["id"],
+            conn_id if _is_id(conn_id) else None,
+            payload.get("type") if isinstance(payload.get("type"), str) else None,
+            1 if payload.get("disabled") else 0,
+            json.dumps(payload),
+        ),
+    )
+
+
+def _on_account_enabled(db: sqlite3.Connection, payload: dict[str, Any]) -> None:
+    """Powens: "emitted after a bank account was enabled. The `disabled` property in the request will be `null`"
+    (bank-accounts.md, "Account enabled", lines 161-165): the counterpart of `ACCOUNT_DISABLED`. A stored account is
+    counted again; its transactions and positions, which Powens deleted when it was disabled, come back with its
+    next sync. An unknown account, a payload that still carries a `disabled` date, or an account no longer found at
+    the bank (`deleted`) changes nothing (the id is logged, never a field)."""
+    acc_id = payload.get("id")
+    if not _is_id(acc_id):
+        return
+    if db.execute("SELECT 1 FROM accounts WHERE id = ?", (acc_id,)).fetchone() is None:
+        log.info("ACCOUNT_ENABLED for account %s ignored: the store does not hold it (event kept raw)", acc_id)
+        return
+    if payload.get("disabled") or payload.get("deleted"):
+        log.info("ACCOUNT_ENABLED for account %s ignored: the payload says it is still disabled or deleted", acc_id)
+        return
+    db.execute("UPDATE accounts SET disabled = 0 WHERE id = ?", (acc_id,))
+    _record_balance(db, acc_id)
 
 
 def _on_connection_deleted(db: sqlite3.Connection, payload: dict[str, Any]) -> None:
@@ -1671,7 +1741,10 @@ def _on_account_disabled(db: sqlite3.Connection, payload: dict[str, Any]) -> Non
 
 _HANDLERS = {
     "CONNECTION_SYNCED": _on_connection_synced,
+    "ACCOUNTS_FETCHED": _on_accounts_fetched,
     "ACCOUNT_SYNCED": _on_account_synced,
+    "ACCOUNT_FOUND": _on_account_found,
+    "ACCOUNT_ENABLED": _on_account_enabled,
     "CONNECTION_DELETED": _on_connection_deleted,
     "ACCOUNT_DISABLED": _on_account_disabled,
 }
