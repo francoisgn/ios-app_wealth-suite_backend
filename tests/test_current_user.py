@@ -8,11 +8,13 @@ The store may hold rows of another Powens user (the user was recreated: 3 -> 4).
 import copy
 import json
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 from test_app import MTLS, SYNCED, settings, signed
 from test_edits import assign, edit
 
+from powens_webhook.powens import PowensClient
 from powens_webhook.server import create_app
 from powens_webhook.store import Store
 
@@ -168,13 +170,19 @@ def post(client, event, payload):
     return client.post(path, content=body, headers=signed(path, body))
 
 
+def offline_powens(request):
+    """A Powens that answers every list empty: no test reaches the real API (the token here is a fake)."""
+    assert request.headers["authorization"] == "Bearer usertoken"
+    return httpx.Response(200, json={"connections": [], "investments": [], "investmentvalues": []})
+
+
 @pytest.fixture
 def app_client(db_path, tmp_path):
     s = settings(tmp_path)
     s.user_file.write_text(json.dumps({"id_user": CURRENT, "auth_token": "usertoken"}))
     assert s.db_path == tmp_path / "powens.sqlite3"
     s.db_path.write_bytes(db_path.read_bytes())
-    return TestClient(create_app(s)), s
+    return TestClient(create_app(s, PowensClient(s, transport=httpx.MockTransport(offline_powens)))), s
 
 
 def test_api_serves_only_the_configured_user(app_client):

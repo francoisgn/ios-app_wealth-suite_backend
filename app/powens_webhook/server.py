@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Route
@@ -126,19 +127,27 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
                 return PlainTextResponse("bad gzip\n", status_code=400)
             if len(body) > MAX_GUNZIP:
                 return PlainTextResponse("too large\n", status_code=413)
+        now = datetime.now(UTC)
+        date = request.headers.get("bi-signature-date")
+        sent = request.headers.get("bi-signature")
         candidate = signature.match(
             secret=s.webhook_secret,
             method=request.method,
             # #3: Powens signs the request path (every real delivery); the full URL is not accepted
             endpoints={"path": request.url.path},
-            date=request.headers.get("bi-signature-date"),
+            date=date,
             bodies={"raw": raw} if body is raw else {"raw": raw, "gunzipped": body},
-            signature=request.headers.get("bi-signature"),
-            now=datetime.now(UTC),
+            signature=sent,
+            now=now,
             max_skew_seconds=s.max_skew_seconds,
         )
         if candidate is None:
-            log.warning("webhook %s refused: bad or missing signature", event)
+            # #53: the reason is one of five fixed phrases; the signature, the date and the body are never logged
+            log.warning(
+                "webhook %s refused: %s",
+                event,
+                signature.refusal(date=date, signature=sent, now=now, max_skew_seconds=s.max_skew_seconds),
+            )
             return PlainTextResponse("bad signature\n", status_code=401)
         try:
             payload = json.loads(body)
@@ -179,7 +188,19 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
         return None
 
     async def api_summary(request: Request) -> JSONResponse:
-        return require_mtls(request) or JSONResponse(store.summary() | {"connections": store.connections()})
+        if denied := require_mtls(request):
+            return denied
+        # #53: Powens' list decides which connections the store has not seen yet (syncing, case a). Powens down or no
+        # token: the answer comes from the store alone; the log has the route and status, never a body or a token
+        try:
+            listed = await run_in_threadpool(powens.connections)
+        except PowensError as e:
+            log.warning("summary: Powens connections not listed, answering from the store: %s", e)
+            listed = None
+        except Exception as e:  # noqa: BLE001 - an unreadable user file or token: type only, never its content
+            log.warning("summary: Powens connections not listed (%s), answering from the store", type(e).__name__)
+            listed = None
+        return JSONResponse(store.summary() | {"connections": store.connections(listed)})
 
     async def api_accounts(request: Request) -> JSONResponse:
         return require_mtls(request) or JSONResponse({"accounts": store.accounts()})
@@ -285,8 +306,11 @@ def create_app(settings: Settings | None = None, client: PowensClient | None = N
     async def api_sync(request: Request) -> JSONResponse:
         if denied := require_mtls(request):
             return denied
+        asked = datetime.now(UTC)  # before the call: its webhook can land before it returns
         try:
-            return JSONResponse({"syncing": powens.sync_all()}, status_code=202)
+            ids = powens.sync_all()
+            store.mark_sync_requested(ids, asked)
+            return JSONResponse({"syncing": ids}, status_code=202)
         except PowensError as e:
             log.error("sync: %s", e)
             return JSONResponse({"error": "Powens call failed"}, status_code=502)

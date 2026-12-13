@@ -42,6 +42,13 @@ CREATE TABLE IF NOT EXISTS other_user_ids (
     id_user INTEGER NOT NULL,
     PRIMARY KEY (kind, id)
 );
+-- #53: per connection, when a sync was last requested and when a CONNECTION_SYNCED was last accepted: syncing while the
+-- request is newer than the sync (and younger than SYNC_TIMEOUT_SECONDS)
+CREATE TABLE IF NOT EXISTS sync_state (
+    id_connection INTEGER PRIMARY KEY,
+    requested_at TEXT,
+    synced_at TEXT
+);
 CREATE TABLE IF NOT EXISTS accounts (
     id INTEGER PRIMARY KEY,
     id_connection INTEGER,
@@ -164,6 +171,10 @@ CREATE TABLE IF NOT EXISTS applied_edits (id TEXT PRIMARY KEY, digest TEXT NOT N
 
 # PRAGMA user_version once `Store` has opened the database: 1 = feed type and coming (#37), 2 = investment history (#18)
 SCHEMA_VERSION = 2
+# #53: a requested sync (`POST /api/sync`) shows a connection as `syncing` until its next accepted CONNECTION_SYNCED, or
+# at most this long. Powens documents no sync duration (docs.powens.com, API reference "Connections"); 10 minutes
+# covers a slow bank and stops a lost webhook from showing a connection as syncing forever.
+SYNC_TIMEOUT_SECONDS = 600
 
 # an investment_history row is appended when one of these differs from the position's last row
 _TRACKED = ("quantity", "unitprice", "unitvalue", "valuation", "deleted")
@@ -177,6 +188,13 @@ _HISTORY_INSERT = (
 
 class UnusableList(ValueError):
     """A list from the Powens API that cannot be applied as a whole portfolio (the message carries no bank data)."""
+
+
+def _when(value: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except ValueError:
+        return None
 
 
 def _now() -> str:
@@ -379,13 +397,60 @@ class Store:
             out.append(inv | fields | {"deleted_at": seen_at if fields["deleted"] else None})
         return out
 
-    def connections(self) -> list[dict[str, Any]]:
+    def mark_sync_requested(self, ids: list[int], at: datetime) -> None:
+        """A sync of these connections was asked of Powens at `at` (taken before the call: its webhook can land before
+        the call returns, and a sync accepted after `at` ends the request). Only connections the store holds."""
+        with self._conn() as db:
+            for cid in ids:
+                if db.execute("SELECT 1 FROM connections WHERE id = ?", (cid,)).fetchone():
+                    db.execute(
+                        "INSERT INTO sync_state (id_connection, requested_at) VALUES (?, ?)"
+                        " ON CONFLICT (id_connection) DO UPDATE SET requested_at = excluded.requested_at",
+                        (cid, at.isoformat()),
+                    )
+
+    def connections(
+        self, listed: list[dict[str, Any]] | None = None, now: datetime | None = None
+    ) -> list[dict[str, Any]]:
+        """The stored connections, each with `syncing` (#53), then the ones Powens `listed` that the store has never
+        received: `state`, `last_update` and the connector name (`expand=connector`) as Powens gives them, `syncing`
+        only while both `state` and `last_update` are null. Powens sets `state` "If the last update failed" and
+        `last_update` is the "Last successful update": a state means it failed (the app shows it), a date means it
+        succeeded once; only neither is a first sync that may still be running.
+        `listed` None: Powens was not asked or failed, the store answers alone."""
+        now = now or datetime.now(UTC)
         with self._conn() as db:
             rows = db.execute(
-                "SELECT id, connector, state, error, last_update FROM connections"
-                " WHERE id NOT IN (SELECT id FROM other_connections)"
+                "SELECT c.id, c.connector, c.state, c.error, c.last_update, s.requested_at, s.synced_at"
+                " FROM connections c LEFT JOIN sync_state s ON s.id_connection = c.id"
+                " WHERE c.id NOT IN (SELECT id FROM other_connections)"
             ).fetchall()
-        return [dict(r) for r in rows]
+            known = {r[0] for r in db.execute("SELECT id FROM connections")}
+        out = []
+        for r in rows:
+            entry = dict(r)
+            requested, synced = _when(entry.pop("requested_at")), _when(entry.pop("synced_at"))
+            waiting = requested is not None and (synced is None or synced < requested)
+            entry["syncing"] = waiting and (now - requested).total_seconds() < SYNC_TIMEOUT_SECONDS
+            out.append(entry)
+        for c in listed or []:
+            if c["id"] not in known:
+                known.add(c["id"])
+                conn = c.get("connector")
+                state, name = c.get("state"), conn.get("name") if isinstance(conn, dict) else None
+                last = c.get("last_update")
+                out.append(
+                    {
+                        "id": c["id"],
+                        "connector": name if isinstance(name, str) else None,
+                        "state": state if isinstance(state, str) else None,
+                        "error": None,
+                        "last_update": last if isinstance(last, str) else None,
+                        # a failed (state) or an already successful (last_update) sync is not a first sync running
+                        "syncing": not isinstance(state, str) and not isinstance(last, str),
+                    }
+                )
+        return out
 
     def transactions_feed(self, after: int, limit: int) -> dict[str, Any]:
         """Transactions changed after the cursor, oldest change first; same contract as `balance_history`.
@@ -1571,6 +1636,11 @@ def _on_connection_synced(db: sqlite3.Connection, payload: dict[str, Any]) -> No
         return
     user = payload.get("user") or {}
     _upsert_connection(db, conn, user.get("id"))
+    db.execute(
+        "INSERT INTO sync_state (id_connection, synced_at) VALUES (?, ?)"
+        " ON CONFLICT (id_connection) DO UPDATE SET synced_at = excluded.synced_at",
+        (conn["id"], _now()),
+    )
     for acc in conn.get("accounts") or []:
         acc.setdefault("id_connection", conn["id"])
         _upsert_account(db, acc)

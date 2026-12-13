@@ -48,8 +48,8 @@ user, one host, no third-party hosting of bank data.
 
 | Route | Access | What |
 |---|---|---|
-| `POST /webhook/{EVENT}` | public, `BI-Signature` + `BI-Signature-Date` (±5 min) | store the event; `CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED` update the state, others are kept raw. After a new `CONNECTION_SYNCED` or `ACCOUNT_SYNCED`, once Powens is answered, the investments of that connection or account are read again from the Powens API ([Investments](#investments)) |
-| `GET /api/summary` | mTLS | net worth per currency, account count, connections and their state, last webhook, `oldest_transaction_date` (ISO date or null: the earliest date among the live transactions of the accounts in the totals; disabled or deleted accounts and tombstoned transactions do not count) |
+| `POST /webhook/{EVENT}` | public, `BI-Signature` + `BI-Signature-Date` (±5 min) | a refused one answers 401 and logs why, never the signature or the body: `missing BI-Signature`, `missing BI-Signature-Date`, `unreadable date`, `stale date` or `HMAC mismatch`; store the event; `CONNECTION_SYNCED`, `ACCOUNT_SYNCED`, `CONNECTION_DELETED`, `ACCOUNT_DISABLED` update the state, others are kept raw. After a new `CONNECTION_SYNCED` or `ACCOUNT_SYNCED`, once Powens is answered, the investments of that connection or account are read again from the Powens API ([Investments](#investments)) |
+| `GET /api/summary` | mTLS | net worth per currency, account count, `connections` (their state, and which ones are syncing: [Connections syncing](#connections-syncing)), last webhook, `oldest_transaction_date` (ISO date or null: the earliest date among the live transactions of the accounts in the totals; disabled or deleted accounts and tombstoned transactions do not count) |
 | `GET /api/accounts` | mTLS | accounts (balance, type, connector); an account Powens marks `deleted` (no longer found at the bank) is reported `disabled` and leaves the net worth, its positions are served `deleted` in `/api/investments`, its transactions stay; `display` is the Powens flag as sent (true, false or null: hidden in the Powens webview), the app decides, the totals ignore it; `loan` is `null`, or for a loan account the Powens loan details ([Loans and pockets](#loans-and-pockets)) |
 | `GET /api/transactions?since=YYYY-MM-DD&account=ID&limit=N` | mTLS | latest first, `limit` ≤ 1000; each has `id`, `id_account`, `date`, `value`, `wording` and `type` (the Powens transaction type as received, `null` if absent; Powens may add values, keep a fallback) |
 | `GET /api/transactions/feed?after=SEQ&limit=N` | mTLS | every insert, change or delete of a transaction, oldest first: one row per transaction id at its last change (`seq`, `id`, `id_account`, `date`, `value`, `wording`, `type`, `coming`, `deleted`); `type` is the Powens TransactionType or null (e.g. `summary_card`, the monthly debit of a deferred card; unknown values passed through), `coming` is true while not yet posted; a deleted one (account or connection gone, or the transaction removed from the bank) comes back with `deleted: true` and no date, value, wording or type; an identical re-send by Powens moves nothing; same cursor contract as `/api/balances/history` (the phone keeps its copy of the transactions from it) |
@@ -62,8 +62,50 @@ user, one host, no third-party hosting of bank data.
 | `GET /api/user-data?after=SEQ&limit=N` | mTLS | current values of the edited fields (assignments, manual items, owner rules, categories, transaction categories, budgets, category rules) and of the account assignments made by a rule (source `rule`), changed after the cursor; a cleared or deleted one comes back with a `null` value; same contract as `/api/balances/history` (the app's offline queue: [ios-app_wealth-suite#18](https://github.com/francoisgn/ios-app_wealth-suite/issues/18)) |
 | `GET /api/user-data/history?after=SEQ&limit=N` | mTLS | every change of every edited field (value, actor, `made_at`), oldest first: the phone builds value histories (manual items, the amount a budget had in a past month) from it; same cursor contract |
 | `POST /api/webview/{connect,reconnect,manage}` | mTLS | Powens webview URL with a single-use code (`reconnect` needs `?connection_id=`) |
-| `POST /api/sync` | mTLS | asks Powens to refresh every connection (data comes back by webhook) |
+| `POST /api/sync` | mTLS | asks Powens to refresh every connection (data comes back by webhook); each connection then counts as syncing until its next `CONNECTION_SYNCED` ([Connections syncing](#connections-syncing)) |
 | `GET /healthz` | container only | liveness |
+
+### Connections syncing
+
+`GET /api/summary` › `connections[]` has one entry per connection: `id`, `connector`, `state`, `error`, `last_update`
+and, new and optional, `syncing`. `syncing: true` means a sync of that connection is in progress; a connection that
+is not syncing sends `false`. An older backend sends no field: read a missing `syncing` as `false`. `state` stays the
+Powens `state` (`null` after a successful sync), untouched: Powens has no "syncing" state to add.
+
+Powens exposes no in-progress indicator on a connection. Its Connection object has `state` ("If the last update
+failed, the state code. The `null` value indicates a successful sync."), `last_update` ("Last successful update."),
+`next_try` and `active`; the `validating` state concerns a user validation, not a sync
+([connections](https://docs.powens.com/api-reference/user-connections/connections)). So the backend decides, in two
+cases:
+
+| Case | When | Entry |
+|---|---|---|
+| (a) first sync | Powens lists the connection (`GET /users/me/connections?expand=connector`) with a null `state` and a null `last_update`, and this store has never received it: the first sync after an add | `id`, `connector` (the name Powens gives, else `null`), `state` as Powens gives it, `error: null`, `last_update: null`, `syncing: true` |
+| (b) sync requested | `POST /api/sync` asked Powens to refresh the connection and no accepted `CONNECTION_SYNCED` has arrived for it since | the stored entry, plus `syncing: true` |
+
+- (b) is bounded: it drops at the first accepted `CONNECTION_SYNCED`, or else after `SYNC_TIMEOUT_SECONDS` = 600
+  (10 minutes, `store.py`). Powens documents no sync duration; 10 minutes covers a slow bank and keeps a lost webhook
+  from showing a connection as syncing forever. (Powens' `background` option, which says to poll the connection,
+  belongs to the update call, `POST`; this backend refreshes with `PUT`, "Sync a connection", so it is no basis for
+  the timeout.)
+- (a) ends when the first `CONNECTION_SYNCED` is accepted, or as soon as Powens sets a `state` or a `last_update`.
+  Powens sets `state` "If the last update failed" and `last_update` is the "Last successful update"
+  ([connections](https://docs.powens.com/api-reference/user-connections/connections)). So a connection Powens lists
+  with any `state` (`wrongpass`, `validating`, an unknown one, ...) or with a `last_update` is not a first sync running:
+  it is listed with Powens' `state` and `last_update` passed through and `syncing: false`, and the app shows its
+  words and Repair, never "First sync running…" for good, even when its webhook was lost or refused. Only a
+  connection with both null and no webhook yet is `syncing: true`, and it stays so until one of the above happens.
+- Once a webhook is accepted, the connection is listed once, in its stored state, `syncing` false.
+- The webview `connect` flow is case (a). A `reconnect` ends in the app, which the backend never sees: the app calls
+  `POST /api/sync` after a completed reconnect, and the connection is then case (b).
+- Listing the connections calls Powens with the stored user token, with its own timeout of 3 s per phase
+  (connect, read, write, pool; DNS resolution is not covered; there is no total deadline; the client's other calls
+  keep 30 s), and keeps a success for 5 s for the Powens user it was read for (`LIST_TIMEOUT_SECONDS`,
+  `LIST_TTL_SECONDS`, `powens.py`; a replaced user file never serves the old user's list): the app polls, Powens is
+  asked at most once per 5 s. `expand=connector` is the documented way to get the connector name
+  ([API design, "Responses expansion"](https://docs.powens.com/api-reference/overview/api-design)). If Powens fails,
+  hangs, the user file is unreadable or the token is unavailable (no Powens user yet), the answer comes from the store alone, with no case (a)
+  entry, and the failure is logged (route and status, or the error type alone; never a body, a file's content or a token); the app gets no error.
 
 ### Owner rules
 

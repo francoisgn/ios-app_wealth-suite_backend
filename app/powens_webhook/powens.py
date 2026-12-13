@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import time
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
 
@@ -22,12 +24,20 @@ class PowensError(RuntimeError):
 
 # docs.powens.com, API design, "Lists pagination": lists are paged, "limit has a maximum value of 1000"
 PAGE_LIMIT = 1000
+# #53: the connections list is read on every `GET /api/summary`, and the app's own request timeout is 30 s. httpx
+# applies this timeout to each phase (connect, read, write, pool) separately, and DNS resolution is not covered: it is
+# not a total deadline. The app polls every few seconds, so a success is kept briefly, per Powens user.
+LIST_TIMEOUT_SECONDS = 3.0
+LIST_TTL_SECONDS = 5.0
 
 
 class PowensClient:
     def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None) -> None:
         self.s = settings
         self.http = httpx.Client(base_url=settings.api_base, timeout=30, transport=transport)
+        self.list_ttl = LIST_TTL_SECONDS
+        self.clock: Callable[[], float] = time.monotonic
+        self._listed: tuple[Any, float, list[dict[str, Any]]] | None = None  # (user id, read at, list)
 
     # --- user token
 
@@ -92,12 +102,42 @@ class PowensClient:
             self._check(self.http.put(f"/users/me/connections/{cid}", headers=auth))
         return ids
 
+    def connections(self) -> list[dict[str, Any]]:
+        """The user's connections as Powens lists them (`id`, `state`, `last_update`, `connector.name`, ...); entries
+        without an integer id are dropped. Timeout of 3 s per phase (no total deadline, DNS not covered); a success is
+        kept `list_ttl` seconds for the Powens user it was read for (#53). An unreadable user file raises: the caller
+        answers without Powens.
+
+        docs.powens.com, API reference "Connections": `GET /users/{userId}/connections`, answer `connections`; the
+        Connection object has no in-progress indicator (`state` is set after a failed update only, `last_update` is
+        the last successful one). `expand=connector` adds the connector, name included: API design, "Responses
+        expansion" (`expand` query parameter, comma-separated).
+        """
+        now = self.clock()
+        user = self.user()
+        uid = user.get("id_user") if isinstance(user, dict) else None
+        if uid is not None and self._listed is not None:
+            cached_uid, read_at, cached = self._listed
+            if cached_uid == uid and now - read_at < self.list_ttl:
+                return cached
+        found = self._whole_list(
+            "/users/me/connections", "connections", extra={"expand": "connector"}, timeout=LIST_TIMEOUT_SECONDS
+        )
+        ok = [c for c in found if isinstance(c, dict) and type(c.get("id")) is int]
+        self._listed = (uid, now, ok)
+        return ok
+
     # --- investments (docs.powens.com: API reference "Investments", guide "Wealth and loans")
 
-    def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+    def _get(self, path: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
         """GET with the user token. The error names the route and the status only: a body may carry bank data."""
         try:
-            r = self.http.get(path, params=params, headers={"Authorization": f"Bearer {self._token()}"})
+            r = self.http.get(
+                path,
+                params=params,
+                headers={"Authorization": f"Bearer {self._token()}"},
+                **({} if timeout is None else {"timeout": timeout}),
+            )
         except httpx.HTTPError as e:
             raise PowensError(f"Powens GET {path}: {type(e).__name__}") from None
         if r.is_error:
@@ -107,13 +147,15 @@ class PowensClient:
         except ValueError:
             raise PowensError(f"Powens GET {path}: not JSON") from None
 
-    def _whole_list(self, path: str, key: str) -> list[Any]:
+    def _whole_list(
+        self, path: str, key: str, extra: dict[str, Any] | None = None, timeout: float | None = None
+    ) -> list[Any]:
         """A list that is known to be complete, or an error: callers conclude from what is absent.
 
         Asks for the largest page; an answer that names a next page, or that fills the page, may be cut short.
         Following the next link is left out until a real answer shows one (the link is an absolute URL).
         """
-        data = self._get(path, params={"limit": PAGE_LIMIT})
+        data = self._get(path, params={"limit": PAGE_LIMIT} | (extra or {}), timeout=timeout)
         items = data.get(key) if isinstance(data, dict) else None
         if not isinstance(items, list):
             # an unreadable answer must never be taken for an empty list
