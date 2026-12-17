@@ -1,0 +1,20 @@
+# CodeRabbit settings, from the Belayline harness template (templates/.coderabbit.yaml); the project's own from now on
+# (`.coderabbit.yaml` is in `.harness/config.json` › `exclude`, so the sync never rewrites it).
+# Below 10 stars CodeRabbit gives no automatic review: .github/workflows/coderabbit-trigger.yml posts
+# `@coderabbitai review` once when a PR becomes ready. A later head is reviewed on request (`@coderabbitai review`).
+# Keys, defaults and meanings: https://docs.coderabbit.ai/reference/configuration
+language: en-US
+reviews:
+  # Vendored harness files and the vendored skills and agents are not the project's code.
+  path_filters:
+    - "!.harness/**"
+    - "!.claude/skills/**"
+    - "!.claude/agents/**"
+    - "!**/*.png"
+    - "!**/*.svg"
+  auto_review:
+    enabled: true          # default true: "Review PRs automatically."
+    drafts: false          # default false: "Include draft PRs." A draft is never reviewed, like the CI.
+    auto_incremental_review: false  # default true: "Re-run the review on each push." Off: no review per push.
+    auto_pause_after_reviewed_commits: 2  # default 5: backstop if the line above is turned back on.
+    # Base branches: the default branch is always included; it is the only base PRs target here.

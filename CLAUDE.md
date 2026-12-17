@@ -43,6 +43,9 @@ stack in `compose.yaml` + `Caddyfile`, ops in `deploy/` and `mtls/`. Details: RE
 ## Branches and CI
 Model B: single integration branch `main` (protected, PR only, the operator merges). CI: `.github/workflows/ci.yml`
 (pre-commit + gitleaks full history), weekly pre-commit autoupdate, Dependabot (actions, pip, docker).
+CodeRabbit: `.github/workflows/coderabbit-trigger.yml` posts `@coderabbitai review` once when a PR to the default
+branch becomes ready (under 10 stars CodeRabbit does not review on its own); later heads on request. It needs the
+Actions secret `CODERABBIT_TRIGGER_TOKEN` (`docs/SECRETS.md` §4); without it the job only prints a notice.
 
 ## Project-specific labels
 None beyond the harness labels.
