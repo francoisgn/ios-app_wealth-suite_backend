@@ -41,8 +41,8 @@ Write one:
 - `CODERABBIT_TRIGGER_TOKEN`: fine-grained token of the owner, this repository only, "Pull requests: read and
   write". Read by `.github/workflows/coderabbit-trigger.yml` to post `@coderabbitai review` (CodeRabbit ignores a
   comment from `github-actions[bot]`). Set by the operator: `gh secret set CODERABBIT_TRIGGER_TOKEN -R
-  francoisgn/ios-app_wealth-suite_backend` (paste when prompted). Missing or expired: the job prints a notice and
-  no review is requested (#65).
+  francoisgn/ios-app_wealth-suite_backend` (paste when prompted). Missing: the job prints a notice; expired or
+  revoked: a warning (renew it, then re-run the job). The job never fails; either way no review is requested (#65).
 
 ## Rules
 - Never display, log or paste a value, and never pass one as a command argument. Masked output only.

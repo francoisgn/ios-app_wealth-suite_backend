@@ -1,11 +1,12 @@
 name: CodeRabbit trigger
 
 # CodeRabbit's free OSS tier gives no automatic review to a public repository under 10 stars ("Review skipped"):
-# this workflow asks for one by posting `@coderabbitai review` once, when a PR to master becomes ready (opened ready,
-# marked ready, reopened); never on later commits, to stay within the free tier. Ask again by hand with a
+# this workflow asks for one by posting `@coderabbitai review` once, when a PR to the default branch becomes ready
+# (opened ready, marked ready, reopened); never on later commits, to stay within the free tier. Ask again by hand with a
 # `@coderabbitai review` comment. A draft is never reviewed (`.coderabbit.yaml`). Not a required check.
 # Token: secret CODERABBIT_TRIGGER_TOKEN (fine-grained PAT of the owner, "Pull requests: write"): CodeRabbit ignores
-# a comment from github-actions[bot], so without the secret the job only prints a notice (docs/SECRETS.md §4).
+# a comment from github-actions[bot]. Without the secret the job only prints a notice; with an expired or revoked
+# one it prints a warning: it never fails, so it cannot block a merge.
 # `pull_request`, not `pull_request_target`: no checkout, no PR code run; fork PRs and Dependabot are skipped (their
 # token is read-only and gets no secret).
 on:
@@ -13,11 +14,7 @@ on:
     branches: [master]
     types: [opened, ready_for_review, reopened]
 
-permissions: {}
-
-concurrency:
-  group: coderabbit-trigger-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+permissions: {}   # the comment is posted with the owner's token, not GITHUB_TOKEN
 
 jobs:
   trigger:
@@ -28,8 +25,6 @@ jobs:
       && github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      pull-requests: write
     steps:
       - name: Comment `@coderabbitai review`
         env:
@@ -40,4 +35,6 @@ jobs:
             echo "::notice::CODERABBIT_TRIGGER_TOKEN is not set: no review requested (CodeRabbit ignores the bot's comment)."
             exit 0
           fi
-          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "@coderabbitai review"
+          if ! gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "@coderabbitai review"; then
+            echo "::warning::CodeRabbit trigger failed (token expired/revoked?): no review requested. Renew CODERABBIT_TRIGGER_TOKEN, then re-run this job or comment \`@coderabbitai review\` by hand."
+          fi
