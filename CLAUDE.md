@@ -41,7 +41,7 @@ stack in `compose.yaml` + `Caddyfile`, ops in `deploy/` and `mtls/`. Details: RE
 - Scripts: bash `set -euo pipefail`, output in English via `scripts/lib/ui.sh` (ok/warn/ko/spin).
 
 ## Branches and CI
-Model B: single integration branch `main` (protected, PR only, the operator merges). CI: `.github/workflows/ci.yml`
+Model B: single integration branch `master` (protected, PR only, the operator merges). CI: `.github/workflows/ci.yml`
 (pre-commit + gitleaks full history), weekly pre-commit autoupdate, Dependabot (actions, pip, docker).
 CodeRabbit: `.github/workflows/coderabbit-trigger.yml` posts `@coderabbitai review` once when a PR to the default
 branch becomes ready (under 10 stars CodeRabbit does not review on its own); later heads on request. It needs the

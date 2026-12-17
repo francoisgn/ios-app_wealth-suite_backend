@@ -54,9 +54,9 @@
     "memory_issue": null
   },
   "protected_branches": [
-    "main"
+    "master"
   ],
-  "integration_branch": "main",
+  "integration_branch": "master",
   "branch_model": "B",
   "branch_types": [
     "lot",
