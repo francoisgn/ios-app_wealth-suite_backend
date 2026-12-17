@@ -37,6 +37,13 @@ Write one:
 - `${STACK_ROOT}/secrets.env` (mode 600), written by `deploy/set-secrets.sh`: `POWENS_DOMAIN`, `POWENS_CLIENT_ID`, `POWENS_CLIENT_SECRET`, `POWENS_WEBHOOK_SECRET`. `POWENS_REDIRECT_URI` and `POWENS_WEBVIEW_LANG` are settings, not secrets.
 - The Powens user (`id_user` and its `auth_token`) sits in the app's data volume, in a file created by `python -m powens_webhook init-user` (mode 600). `status` reports only whether it exists (`powens_user: true`).
 
+## 4. GitHub Actions secrets of this repository
+- `CODERABBIT_TRIGGER_TOKEN`: fine-grained token of the owner, this repository only, "Pull requests: read and
+  write". Read by `.github/workflows/coderabbit-trigger.yml` to post `@coderabbitai review` (CodeRabbit ignores a
+  comment from `github-actions[bot]`). Set by the operator: `gh secret set CODERABBIT_TRIGGER_TOKEN -R
+  francoisgn/ios-app_wealth-suite_backend` (paste when prompted). Missing: the job prints a notice; expired or
+  revoked: a warning (renew it, then re-run the job). The job never fails; either way no review is requested (#65).
+
 ## Rules
 - Never display, log or paste a value, and never pass one as a command argument. Masked output only.
 - After any change (operator decision, 2026-12-09): **the keychain first** (the scripts read it), **then the KeePass base** as the archive (the operator does it, or the Mac agent with the operator present), then `deploy/set-secrets.sh` if a host secret changed.

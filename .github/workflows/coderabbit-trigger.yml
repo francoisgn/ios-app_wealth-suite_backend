@@ -1,0 +1,40 @@
+name: CodeRabbit trigger
+
+# CodeRabbit's free OSS tier gives no automatic review to a public repository under 10 stars ("Review skipped"):
+# this workflow asks for one by posting `@coderabbitai review` once, when a PR to the default branch becomes ready
+# (opened ready, marked ready, reopened); never on later commits, to stay within the free tier. Ask again by hand with a
+# `@coderabbitai review` comment. A draft is never reviewed (`.coderabbit.yaml`). Not a required check.
+# Token: secret CODERABBIT_TRIGGER_TOKEN (fine-grained PAT of the owner, "Pull requests: write"): CodeRabbit ignores
+# a comment from github-actions[bot]. Without the secret the job only prints a notice; with an expired or revoked
+# one it prints a warning: it never fails, so it cannot block a merge.
+# `pull_request`, not `pull_request_target`: no checkout, no PR code run; fork PRs and Dependabot are skipped (their
+# token is read-only and gets no secret).
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, ready_for_review, reopened]
+
+permissions: {}   # the comment is posted with the owner's token, not GITHUB_TOKEN
+
+jobs:
+  trigger:
+    name: Ask CodeRabbit for a review
+    if: >-
+      ${{ github.event.pull_request.draft == false
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Comment `@coderabbitai review`
+        env:
+          GH_TOKEN: ${{ secrets.CODERABBIT_TRIGGER_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::CODERABBIT_TRIGGER_TOKEN is not set: no review requested (CodeRabbit ignores the bot's comment)."
+            exit 0
+          fi
+          if ! gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "@coderabbitai review"; then
+            echo "::warning::CodeRabbit trigger failed (token expired/revoked?): no review requested. Renew CODERABBIT_TRIGGER_TOKEN, then re-run this job or comment \`@coderabbitai review\` by hand."
+          fi
