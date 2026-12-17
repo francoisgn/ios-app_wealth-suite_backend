@@ -66,7 +66,7 @@
     "docs",
     "bootstrap"
   ],
-  "default_branch_check": false,
+  "default_branch_check": true,
   "labels": {
     "model_prefixes": [
       "difficulty:"
