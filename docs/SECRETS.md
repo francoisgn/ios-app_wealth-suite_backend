@@ -38,8 +38,9 @@ Write one:
 - The Powens user (`id_user` and its `auth_token`) sits in the app's data volume, in a file created by `python -m powens_webhook init-user` (mode 600). `status` reports only whether it exists (`powens_user: true`).
 
 ## 4. GitHub Actions secrets of this repository
-- `CODERABBIT_TRIGGER_TOKEN`: fine-grained token of the owner, this repository only, "Pull requests: read and
-  write". Read by `.github/workflows/coderabbit-trigger.yml` to post `@coderabbitai review` (CodeRabbit ignores a
+- `CODERABBIT_TRIGGER_TOKEN`: one fine-grained token of the owner, shared by the owner's public repositories that use
+  the CodeRabbit trigger, "Pull requests: read and write" only. Kept in the macOS keychain (service
+  `github-coderabbit-trigger`) and the operator's KeePass. Read by `.github/workflows/coderabbit-trigger.yml` to post `@coderabbitai review` (CodeRabbit ignores a
   comment from `github-actions[bot]`). Set by the operator: `gh secret set CODERABBIT_TRIGGER_TOKEN -R
   francoisgn/ios-app_wealth-suite_backend` (paste when prompted). Missing: the job prints a notice; expired or
   revoked: a warning (renew it, then re-run the job). The job never fails; either way no review is requested (#65).

@@ -46,6 +46,7 @@ Model B: single integration branch `main` (protected, PR only, the operator merg
 CodeRabbit: `.github/workflows/coderabbit-trigger.yml` posts `@coderabbitai review` once when a PR to the default
 branch becomes ready (under 10 stars CodeRabbit does not review on its own); later heads on request. It needs the
 Actions secret `CODERABBIT_TRIGGER_TOKEN` (`docs/SECRETS.md` §4); without it the job prints a notice, with an expired one a warning (it never fails).
+The free tier allows about 1 review per hour (CodeRabbit's review footer): the allowance, like the chat-message limit, is shared by all the owner's repositories, and a request over it is dropped, not queued; ask again with `@coderabbitai review` after the time CodeRabbit gives.
 
 ## Project-specific labels
 None beyond the harness labels.
