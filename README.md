@@ -1,22 +1,34 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/design/header-dark.png">
-  <img alt="Wealth SH : Backend, what grows slowly lasts long" src="docs/design/header-light.png">
-</picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/header-dark.png">
+    <img src="docs/assets/header.png" width="100%" alt="Wealth SH : Backend, what grows slowly lasts long">
+  </picture>
+</p>
 
-# Personal wealth suite: backend
+<h1 align="center">Personal wealth suite: backend</h1>
 
-![Python](https://img.shields.io/badge/Python-3.15-3776AB?logo=python&logoColor=white)
-![Starlette](https://img.shields.io/badge/Starlette-1.10-009485)
-![Caddy](https://img.shields.io/badge/Caddy-2.11_mTLS-1F88C0?logo=caddy&logoColor=white)
-![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-self--hosted-2496ED?logo=docker&logoColor=white)
-[![CI](https://github.com/francoisgn/ios-app_wealth-suite_backend/actions/workflows/ci.yml/badge.svg)](https://github.com/francoisgn/ios-app_wealth-suite_backend/actions/workflows/ci.yml)
-[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm_Noncommercial_1.0.0-blue)](LICENSE.md)
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy_me_a_coffee-francoisgn-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/francoisgn)
+<p align="center">
+  <strong>Self-hosted backend of the Personal wealth suite: receives Powens bank webhooks and serves them over mTLS to a single-user iPhone app.</strong><br>
+  <sub>HMAC-verified webhooks · SQLite state at home · mTLS API · fail closed</sub>
+</p>
 
-> Self-hosted backend of the **Personal wealth suite**: it receives the [Powens](https://docs.powens.com/) bank
-> aggregation webhooks, keeps the current state of your accounts, transactions and investments at home, and serves
-> it over mTLS to a single-user iPhone app.
+<p align="center">
+  <a href="https://buymeacoffee.com/francoisgn"><img alt="Buy me a coffee" src="https://img.shields.io/badge/Buy%20me%20a%20coffee-%E2%98%95-FFDD00?logo=buymeacoffee&amp;logoColor=black"></a>
+</p>
+
+<p align="center"><sub>English &nbsp;|&nbsp; license <a href="LICENSE.md">PolyForm Noncommercial 1.0.0</a></sub></p>
+
+<!-- readme:profile tool -->
+<p align="center">
+  <a href="app/requirements.txt"><img alt="Python 3.15" src="https://img.shields.io/badge/Python-3.15-3776AB?logo=python&amp;logoColor=white"></a>
+  <a href="app/requirements.txt"><img alt="Starlette 1.10" src="https://img.shields.io/badge/Starlette-1.10-009485"></a>
+  <a href="Caddyfile"><img alt="Caddy 2.11 mTLS" src="https://img.shields.io/badge/Caddy-2.11_mTLS-1F88C0?logo=caddy&amp;logoColor=white"></a>
+  <a href="app/powens_webhook/store.py"><img alt="SQLite WAL" src="https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&amp;logoColor=white"></a>
+  <a href="compose.yaml"><img alt="Docker self-hosted" src="https://img.shields.io/badge/Docker-self--hosted-2496ED?logo=docker&amp;logoColor=white"></a>
+  <a href=".github/workflows/ci.yml"><img alt="CI" src="https://github.com/francoisgn/ios-app_wealth-suite_backend/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE.md"><img alt="license PolyForm Noncommercial 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue"></a>
+  <a href="https://github.com/francoisgn/belayline-agentic-harness"><img alt="harness Belayline" src="https://img.shields.io/badge/harness-Belayline-111111"></a>
+</p>
 
 **TL;DR**: Powens pushes bank data to `/webhook/<EVENT>`. The app checks the HMAC signature, stores the raw event
 (idempotent, 90 days) and the derived state in SQLite. The [iPhone app](https://github.com/francoisgn/ios-app_wealth-suite)
@@ -30,7 +42,7 @@ user, one host, no third-party hosting of bank data.
 - 🤖 **Agent-ready**: issue-first workflow, TDD, adversarial review, via the
   [Belayline](https://github.com/francoisgn/belayline-agentic-harness) harness.
 
-## Architecture
+## How it works
 
 ![Personal wealth suite architecture: Powens webhooks and the iPhone app reach a home router, which forwards to Caddy (TLS, mTLS) and the Starlette app on the home Docker host; the app stores state in SQLite and keeps the Powens secrets](docs/diagrams/architecture.svg)
 
@@ -320,7 +332,7 @@ without a user stays visible. With no user file nothing is filtered, and the sam
 log, if the file cannot be read: serving everything is chosen over answering 500 to the phone. Nothing is
 deleted by any of this: removing the old rows is an explicit operator step.
 
-## Run your own
+## Quick start
 
 Everyone runs their own copy with their own **free Powens sandbox** and their own host: one user, no paid plan.
 What you need: a [Powens](https://www.powens.com/) console account, a Docker host you control (tested on a Synology NAS,
@@ -474,6 +486,29 @@ stop and remove the old compose project first (it holds `PUBLIC_PORT`), move its
 `wealth-suite*` services, or set `KEYCHAIN_SERVICE` in `deploy/env.local.sh` to the old service (the `mtls/`
 scripts read it too).
 
+## Source map
+
+<!-- readme:begin sitemap -->
+```text
+README.md       — this page
+AGENTS.md       — rules for coding agents (imports the Belayline harness)
+CLAUDE.md       — Claude Code entry point, project conventions and CI
+CONTRIBUTING.md — how to contribute (issue, branch, checks, PR)
+SECURITY.md     — how to report a vulnerability privately
+LICENSE.md      — PolyForm Noncommercial 1.0.0
+Caddyfile       — TLS and mTLS at the edge, routes to the app
+Dockerfile      — the app image (non-root, pinned base)
+compose.yaml    — the stack: Caddy and the app, hardened containers
+pyproject.toml  — pytest configuration
+app/            — the Python service, `powens_webhook/`: server, HMAC signature, SQLite store, Powens client
+deploy/         — deploy, secrets and Powens HMAC provider scripts; copy env.local.sh.example to env.local.sh
+mtls/           — client CA and per-device client certificate scripts
+scripts/        — shared shell output helpers (`lib/ui.sh`)
+tests/          — offline tests (pytest, mocked Powens)
+docs/           — secrets reference (SECRETS.md), architecture diagram, banner images
+```
+<!-- readme:end sitemap -->
+
 ## Development
 
 ```bash
@@ -512,4 +547,6 @@ line. Commercial use needs a separate license: open an issue to ask.
 
 If this project saves you an afternoon, you can [buy me a coffee](https://buymeacoffee.com/francoisgn) ☕
 
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy_me_a_coffee-francoisgn-FFDD00?logo=buymeacoffee&logoColor=black&style=for-the-badge)](https://buymeacoffee.com/francoisgn)
+<p align="center">
+  <a href="https://buymeacoffee.com/francoisgn"><img alt="Buy me a coffee" src="https://img.shields.io/badge/Buy%20me%20a%20coffee-%E2%98%95-FFDD00?logo=buymeacoffee&amp;logoColor=black"></a>
+</p>
