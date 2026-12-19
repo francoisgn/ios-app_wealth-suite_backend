@@ -451,7 +451,10 @@ Both come from what the sync webhooks already carry: the backend makes no extra 
   `consumercredit`, `revolvingcredit` or `loan`). An account without a loan object has `"loan": null`. The
   amortisation schedule is not served (#25). The user can set a credit's type over Powens' (`account.loan_type`
   through `POST /api/edits`, served by `/api/user-data`, #71): the phone uses it to tell a mortgage from other
-  credits; `/api/accounts` keeps Powens' `loan.type` as sent and the backend computes nothing from the user's.
+  credits; `/api/accounts` keeps Powens' `loan.type` as sent and the backend computes nothing from the user's. If
+  Powens later reports the account as another type, the set type is kept and served, a new `set` is refused
+  (`not a credit`) and a `clear` is accepted; once the connection is deleted, a `clear` answers `unknown item` and the
+  value stays, as for `account.assignment`.
 - **`/api/pockets`**: `{"pockets": [...]}`, ordered by account, position and id. The fields are those of the Powens
   [Pocket](https://docs.powens.com/api-reference/products/wealth-aggregation/pockets) object; `condition` is
   `unknown`, `date`, `acquired`, `available` or `retirement`, served as sent (Powens may add values: keep a

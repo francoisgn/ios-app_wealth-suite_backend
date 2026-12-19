@@ -5,6 +5,7 @@ import copy
 import pytest
 from test_app import SYNCED
 from test_edits import MADE, current, edit, feed
+from test_rules import rule
 
 from powens_webhook.store import Store
 
@@ -61,10 +62,41 @@ def test_clear_gives_the_bank_type_back(store):
 
 
 def test_every_change_is_in_the_history(store):
-    store.apply_edits([loan_type("e1", "other"), loan_type("e2", "mortgage")])
+    store.apply_edits([loan_type("e1", "other"), loan_type("e2", "mortgage"), loan_type("e3", op="clear")])
     rows = [r for r in store.user_data_history(0, 1000)["rows"] if r["field"] == "loan_type"]
-    assert [r["value"] for r in rows] == ["other", "mortgage"]
-    assert all(r["made_at"] == MADE for r in rows)
+    assert [r["value"] for r in rows] == ["other", "mortgage", None]
+    assert all(r["made_at"] == MADE and r["actor"] == "iphone" for r in rows)
+
+
+def test_clear_is_accepted_off_a_credit(store):
+    """Nothing to unpin is still `applied`, as for the other fields."""
+    assert store.apply_edits([loan_type("e1", item=11, op="clear")]) == [{"id": "e1", "status": "applied"}]
+
+
+def test_a_credit_retyped_by_powens_can_still_be_cleared(store):
+    store.apply_edits([loan_type("e1")])
+    payload = copy.deepcopy(SYNCED)
+    payload["id_webhook_data"] = 43
+    payload["connection"]["accounts"] += [dict(copy.deepcopy(CREDITS[0]), type="checking")]
+    store.ingest("CONNECTION_SYNCED", payload, 31)
+    assert store.apply_edits([loan_type("e2", "other")]) == [
+        {"id": "e2", "status": "rejected", "reason": "not a credit"}
+    ]
+    assert current(store)[("account", 14, "loan_type")] == ("mortgage", "iphone"), "the set type is kept"
+    assert store.apply_edits([loan_type("e3", op="clear")]) == [{"id": "e3", "status": "applied"}]
+    assert current(store)[("account", 14, "loan_type")] == (None, None)
+
+
+def test_clearing_the_type_leaves_the_assignments_alone(store):
+    """A pinned assignment stays pinned, a rule-made one is not written again."""
+    store.apply_edits([edit("a1", item=14, value="partner"), rule("r1", "r1", match={"name": "conso"}, owner="joint")])
+    before = [r for r in store.user_data_history(0, 1000)["rows"] if r["field"] == "assignment"]
+    store.apply_edits([loan_type("e1", item=14), loan_type("e2", item=14, op="clear")])
+    store.apply_edits([loan_type("e3", item=15), loan_type("e4", item=15, op="clear")])
+    after = [r for r in store.user_data_history(0, 1000)["rows"] if r["field"] == "assignment"]
+    assert after == before
+    assert current(store)[("account", 14, "assignment")] == ({"owner": "partner", "share": 0}, "iphone")
+    assert current(store)[("account", 15, "assignment")][1] == "rule"
 
 
 def test_replay_is_a_duplicate(store):

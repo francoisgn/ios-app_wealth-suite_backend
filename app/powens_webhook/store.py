@@ -1447,8 +1447,8 @@ def _apply_edit(db: sqlite3.Connection, e: dict[str, Any]) -> list[str]:
         # a rule set, changed or removed: every account not pinned is assigned again
         _assign_by_rules(db, edit_id=e["id"])
         return _rule_notes(db, _canonical(e["value"])) if e["op"] == "set" else []
-    if e["kind"] == "account" and e["op"] == "clear":
-        # the pin is gone: the rules apply to this account again
+    if e["kind"] == "account" and e["field"] == "assignment" and e["op"] == "clear":
+        # the owner pin is gone: the rules apply to this account again (a credit type is no concern of theirs)
         _assign_by_rules(db, [e["item"]], e["id"])
     if e["kind"] == "category" and e["op"] == "clear":
         # what is left on it are pins of transactions the bank removed (`_category_use`): dropped with it, so that
