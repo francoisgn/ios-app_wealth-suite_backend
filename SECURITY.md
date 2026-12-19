@@ -3,7 +3,7 @@
 This backend holds bank data for one person. Reports are welcome and handled seriously.
 
 ## Supported versions
-The `main` branch. There are no maintained releases yet.
+The `master` branch. There are no maintained releases yet.
 
 ## Reporting a vulnerability
 **In private, never in an issue, a PR or a public discussion.**

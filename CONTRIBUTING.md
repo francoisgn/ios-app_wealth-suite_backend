@@ -20,7 +20,7 @@ harness, vendored in `.harness/`.
    `Direct-PR: <reason>` in the PR.
 2. **Claim it**: a comment whose first line is `/claim <your-id>`, then your plan in 3 to 5 bullets. First claim
    wins; `/release` hands it back.
-3. **A branch** `<type>/<short-name>` (`feat`, `fix`, `chore`, `docs`) from an up-to-date `main`. Atomic commits,
+3. **A branch** `<type>/<short-name>` (`feat`, `fix`, `chore`, `docs`) from an up-to-date `master`. Atomic commits,
    in English, `<area>: <what>`.
 4. **TDD**: write the test first and see it fail for the right reason, then write the code. Every new test must
    fail without the change. All logic lives in `app/powens_webhook/`, tested offline in `tests/`.

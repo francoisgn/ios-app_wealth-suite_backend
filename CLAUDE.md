@@ -41,8 +41,11 @@ stack in `compose.yaml` + `Caddyfile`, ops in `deploy/` and `mtls/`. Details: RE
 - Scripts: bash `set -euo pipefail`, output in English via `scripts/lib/ui.sh` (ok/warn/ko/spin).
 
 ## Branches and CI
-Model B: single integration branch `main` (protected, PR only, the operator merges). CI: `.github/workflows/ci.yml`
+Model B: single integration branch `master` (protected, PR only, the operator merges). CI: `.github/workflows/ci.yml`
 (pre-commit + gitleaks full history), weekly pre-commit autoupdate, Dependabot (actions, pip, docker).
+`.harness/config.json` declares `master` in `integration_branch` and `protected_branches`, and keeps
+`default_branch_check` on (harness default): the session start warns if `integration_branch` drifts from the
+repository's default branch again (#67, where `main` was declared and `guard-git` left `master` unguarded).
 CodeRabbit: `.github/workflows/coderabbit-trigger.yml` posts `@coderabbitai review` once when a PR to the default
 branch becomes ready (under 10 stars CodeRabbit does not review on its own); later heads on request. It needs the
 Actions secret `CODERABBIT_TRIGGER_TOKEN` (`docs/SECRETS.md` §4); without it the job prints a notice, with an expired one a warning (it never fails).
