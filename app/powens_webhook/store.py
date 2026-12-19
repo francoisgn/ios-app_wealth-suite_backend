@@ -939,6 +939,27 @@ def _account_assignment(v: Any) -> str | None:
     return _keys_error(v, {"owner", "share"}) or _assignment_error(v)
 
 
+# #71: the credit type the user sets on a credit account, over Powens' `loan.type` (README › Loans and pockets): the
+# phone reads it to tell a mortgage from other credits; the backend computes nothing from it. `other` = a credit that
+# is not a mortgage and not one of the two Powens kinds; Powens' generic `loan` is not offered (it decides nothing).
+LOAN_TYPES = ("mortgage", "consumercredit", "revolvingcredit", "other")
+# Powens BankAccountType values of a credit ("Bank accounts" › BankAccountType: `loan` "Loan.", `consumercredit`
+# "Consumer credit account or personal loan.", `revolvingcredit` "Revolving credit account / line of credit")
+CREDIT_ACCOUNT_TYPES = ("loan", "consumercredit", "revolvingcredit")
+
+
+def _account_loan_type(v: Any) -> str | None:
+    return None if isinstance(v, str) and v in LOAN_TYPES else "bad value"
+
+
+def _account_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal | None:
+    """A credit type only on a credit account; a `clear` is always accepted."""
+    if e["field"] != "loan_type" or e["op"] != "set":
+        return None
+    row = db.execute("SELECT type FROM accounts WHERE id = ?", (e["item"],)).fetchone()
+    return None if row and row[0] in CREDIT_ACCOUNT_TYPES else "not a credit"
+
+
 MANUAL_KEYS = {"type", "label", "currency", "value", "owner", "share", "as_of"}
 MORTGAGE_KEYS = {"rate", "monthly_payment", "end_date"}
 
@@ -1335,7 +1356,7 @@ def _sqlite_id(item: Any) -> bool:
 
 # kind -> field -> check (None when the value is valid, else the reason); written whole, so never incoherent
 EDITABLE: dict[str, dict[str, Any]] = {
-    "account": {"assignment": _account_assignment},
+    "account": {"assignment": _account_assignment, "loan_type": _account_loan_type},
     "manual": {"data": _manual_data},
     "rule": {"data": _rule_data},
     "category": {"data": _category_data},
@@ -1345,6 +1366,7 @@ EDITABLE: dict[str, dict[str, Any]] = {
 }
 # kind -> check of an otherwise valid edit against the host's state (None, or the refusal)
 STATE_CHECK: dict[str, Any] = {
+    "account": _account_error,
     "rule": lambda db, e: _rule_error(db, e["item"], e["value"]) if e["op"] == "set" else None,
     "category": _category_error,
     "transaction": _transaction_error,
