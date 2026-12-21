@@ -5,7 +5,7 @@
     "delete_branch_on_merge": true
   },
   "topics": [
-    "personal-wealth-suite",
+    "wealth-management",
     "personal-finance",
     "self-hosted",
     "powens",
@@ -16,7 +16,8 @@
     "starlette",
     "sqlite",
     "synology",
-    "docker"
+    "docker",
+    "python"
   ],
   "rulesets": [
     {
