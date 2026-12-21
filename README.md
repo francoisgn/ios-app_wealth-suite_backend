@@ -25,7 +25,7 @@
   <a href="Caddyfile"><img alt="Caddy 2.11 mTLS" src="https://img.shields.io/badge/Caddy-2.11_mTLS-1F88C0?logo=caddy&amp;logoColor=white"></a>
   <a href="app/powens_webhook/store.py"><img alt="SQLite WAL" src="https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&amp;logoColor=white"></a>
   <a href="compose.yaml"><img alt="Docker self-hosted" src="https://img.shields.io/badge/Docker-self--hosted-2496ED?logo=docker&amp;logoColor=white"></a>
-  <a href=".github/workflows/ci.yml"><img alt="CI" src="https://github.com/francoisgn/ios-app_wealth-suite_backend/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/francoisgn/ios-app_wealth-suite_backend/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/francoisgn/ios-app_wealth-suite_backend/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE.md"><img alt="license PolyForm Noncommercial 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue"></a>
   <a href="https://github.com/francoisgn/belayline-agentic-harness"><img alt="harness Belayline" src="https://img.shields.io/badge/harness-Belayline-111111"></a>
 </p>
@@ -41,6 +41,8 @@ user, one host, no third-party hosting of bank data.
 - 📱 **Thin client**: the phone holds a client certificate, never a bank credential.
 - 🤖 **Agent-ready**: issue-first workflow, TDD, adversarial review, via the
   [Belayline](https://github.com/francoisgn/belayline-agentic-harness) harness.
+
+<a id="architecture"></a>
 
 ## How it works
 
@@ -331,6 +333,8 @@ the same counts (`set_aside`). An edit on a hidden account is refused as an unkn
 without a user stays visible. With no user file nothing is filtered, and the same happens, with an error in the
 log, if the file cannot be read: serving everything is chosen over answering 500 to the phone. Nothing is
 deleted by any of this: removing the old rows is an explicit operator step.
+
+<a id="run-your-own"></a>
 
 ## Quick start
 
