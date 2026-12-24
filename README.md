@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/header-dark.png">
-    <img src="docs/assets/header.png" width="100%" alt="Wealth SH : Backend, what grows slowly lasts long">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png">
+    <img src="docs/assets/banner.png" width="100%" alt="Wealth SH : Backend, what grows slowly lasts long">
   </picture>
 </p>
 
