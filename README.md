@@ -32,8 +32,9 @@
 
 **TL;DR**: Powens pushes bank data to `/webhook/<EVENT>`. The app checks the HMAC signature, stores the raw event
 (idempotent, 90 days) and the derived state in SQLite. The [iPhone app](https://github.com/francoisgn/ios-app_wealth-suite)
-reads `/api/*` with a client certificate. The Powens `client_secret` and the user token never leave your host. One
-user, one host, no third-party hosting of bank data.
+reads `/api/*` with a client certificate. The Powens `client_secret` and the user token go to Powens only, in the
+backend's own API calls over HTTPS: the phone never receives them. One user, one host, no third-party hosting of bank
+data.
 
 - 🔒 **Fail closed**: no webhook secret → 503, bad signature or stale date → 401; `/api` without a verified client
   certificate → 403.
@@ -80,7 +81,7 @@ user, one host, no third-party hosting of bank data.
 |---|---|
 | `app/powens_webhook/` | the app container (`Dockerfile`): `server.py` (routes), `signature.py` (HMAC), `store.py` (SQLite, event handlers, edits), `extras.py` (loans, pockets), `powens.py` (Powens API client), `config.py` (settings from the environment), `__main__.py` (CLI) |
 | `Caddyfile`, `compose.yaml` | the stack: Caddy (TLS, client certificates, `/webhook` and `/api` only, else 404) in front of the app, whose port is never published; hardened containers (non-root, no capabilities, app filesystem read-only) |
-| `certs/`, `secrets.env`, `data/` | on the host only, never in git: server certificate and client CA; Powens client keys and webhook key (the app's environment); SQLite and the Powens user token |
+| `certs/`, `secrets.env`, `data/` | on the host, never in git: server certificate and client CA; Powens client keys and webhook key (the app's environment); SQLite and the Powens user token |
 | `deploy/` | run on the operator's Mac: `deploy.sh` (code and client CA over ssh, build on the host, smoke test), `set-secrets.sh` (macOS keychain → `secrets.env`), `powens-hmac.sh` (Powens HMAC webhook provider → keychain), `env.sh` + your `env.local.sh` |
 | `mtls/` | run on the operator's Mac: `make-ca.sh` (client CA, key in the keychain), `issue-client.sh` (2-year `.p12` per device, imported by the [iPhone app](https://github.com/francoisgn/ios-app_wealth-suite)) |
 | `.github/workflows/ci.yml` | linters, tests and a secret scan of the full history; it never deploys |
