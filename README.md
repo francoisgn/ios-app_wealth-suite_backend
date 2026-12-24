@@ -46,17 +46,44 @@ user, one host, no third-party hosting of bank data.
 
 ## How it works
 
-![Personal wealth suite architecture: Powens webhooks and the iPhone app reach a home router, which forwards to Caddy (TLS, mTLS) and the Starlette app on the home Docker host; the app stores state in SQLite and keeps the Powens secrets](docs/diagrams/architecture.svg)
+**From your bank to your phone**
 
-<!-- Source: docs/diagrams/architecture.json → `python3 .harness/scripts/diagrams-render.py` → .excalidraw
-     (open it on excalidraw.com), then export the SVG from Excalidraw and stamp it (`--stamp architecture`). -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/functional-dark.svg">
+    <img src="docs/diagrams/functional.svg" width="830" alt="How bank data reaches the iPhone: a Powens webhook is checked (signature, then Powens user) and stored in SQLite at home; the phone reads and edits that state through /api with a client certificate; the backend calls Powens for investments, refreshes and the link to add a bank">
+  </picture>
+</p>
+
+| Step | What happens | Otherwise |
+|---|---|---|
+| Powens sends a webhook | the app checks its HMAC signature and its date (±5 min) | 401; 503 when the host has no webhook key |
+| The event names a Powens user | it must be the one set up on this host ([One Powens user](#one-powens-user)) | answered `ok`, the event is not stored |
+| The event is stored | raw, once, for 90 days, and applied to the state in SQLite: accounts, transactions, investments | a duplicate changes nothing |
+| A sync ended | the backend reads the full investment list from Powens, with the user token kept at home | logged, tried again after the next sync |
+| You open the iPhone app | Caddy verifies its client certificate, the app checks the header Caddy sets, then `/api` serves the state and takes your edits | 403 |
+| You refresh your banks | `/api/sync` asks Powens; the data comes back by webhook | 502 when Powens answers an error |
+| You add a bank | `/api/webview/connect` returns a link with a single-use code; you log in on the Powens page, never here | 502 when Powens answers an error |
+
+**What it is made of**
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-dark.svg">
+    <img src="docs/diagrams/architecture.svg" width="830" alt="What the backend is made of: on a home Docker host, a Caddy container (TLS, client certificates) in front of the app container (server.py, signature.py, store.py, extras.py, powens.py), with certs/, secrets.env and data/ kept on the host; deploy/ and mtls/ scripts run on the operator's Mac with the macOS keychain; GitHub Actions checks and never deploys">
+  </picture>
+</p>
+
+<!-- Sources: docs/diagrams/gen.py (layout as code), how to regenerate: docs/diagrams/README.md -->
 
 | Path | Role |
 |---|---|
-| `app/powens_webhook/` | `signature.py` (HMAC), `store.py` (SQLite + event handlers), `powens.py` (API client), `server.py` (routes), `__main__.py` (CLI) |
-| `Caddyfile`, `compose.yaml`, `Dockerfile` | the stack: TLS and mTLS at the edge, hardened containers (non-root, no capabilities, app filesystem read-only) |
-| `deploy/` | `deploy.sh` (tar over ssh, build, smoke test), `set-secrets.sh` (macOS keychain → `secrets.env`), `powens-hmac.sh` (Powens HMAC webhook provider → keychain), `env.sh` + your `env.local.sh` |
-| `mtls/` | `make-ca.sh` (client CA, key in the keychain), `issue-client.sh` (2-year `.p12` per device) |
+| `app/powens_webhook/` | the app container (`Dockerfile`): `server.py` (routes), `signature.py` (HMAC), `store.py` (SQLite, event handlers, edits), `extras.py` (loans, pockets), `powens.py` (Powens API client), `config.py` (settings from the environment), `__main__.py` (CLI) |
+| `Caddyfile`, `compose.yaml` | the stack: Caddy (TLS, client certificates, `/webhook` and `/api` only, else 404) in front of the app, whose port is never published; hardened containers (non-root, no capabilities, app filesystem read-only) |
+| `certs/`, `secrets.env`, `data/` | on the host only, never in git: server certificate and client CA; Powens client keys and webhook key (the app's environment); SQLite and the Powens user token |
+| `deploy/` | run on the operator's Mac: `deploy.sh` (code and client CA over ssh, build on the host, smoke test), `set-secrets.sh` (macOS keychain → `secrets.env`), `powens-hmac.sh` (Powens HMAC webhook provider → keychain), `env.sh` + your `env.local.sh` |
+| `mtls/` | run on the operator's Mac: `make-ca.sh` (client CA, key in the keychain), `issue-client.sh` (2-year `.p12` per device, imported by the [iPhone app](https://github.com/francoisgn/ios-app_wealth-suite)) |
+| `.github/workflows/ci.yml` | linters, tests and a secret scan of the full history; it never deploys |
 
 ### Endpoints
 
@@ -509,7 +536,7 @@ deploy/         — deploy, secrets and Powens HMAC provider scripts; copy env.l
 mtls/           — client CA and per-device client certificate scripts
 scripts/        — shared shell output helpers (`lib/ui.sh`)
 tests/          — offline tests (pytest, mocked Powens)
-docs/           — secrets reference (SECRETS.md), architecture diagram, banner images
+docs/           — secrets reference (SECRETS.md), diagrams and their sources (diagrams/), banner images
 ```
 <!-- readme:end sitemap -->
 
