@@ -956,8 +956,12 @@ def _account_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal | None:
     """A credit type only on a credit account; a `clear` is always accepted."""
     if e["field"] != "loan_type" or e["op"] != "set":
         return None
-    row = db.execute("SELECT type FROM accounts WHERE id = ?", (e["item"],)).fetchone()
-    return None if row and row[0] in CREDIT_ACCOUNT_TYPES else "not a credit"
+    return None if _is_credit(db, e["item"]) else "not a credit"
+
+
+def _is_credit(db: sqlite3.Connection, account: int) -> bool:
+    row = db.execute("SELECT type FROM accounts WHERE id = ?", (account,)).fetchone()
+    return row is not None and row[0] in CREDIT_ACCOUNT_TYPES
 
 
 MANUAL_KEYS = {"type", "label", "currency", "value", "owner", "share", "as_of"}
@@ -1350,6 +1354,58 @@ def _category_rule_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal |
     return None
 
 
+# --- properties (#72): what the user says of a real-estate property and the credits set against it. Stored and served,
+# never computed on (`realestate.*`, app repository docs/DECISIONS.md): worth, equity and price per m² are the phone's.
+
+PROPERTY_KEYS = {"label", "currency", "purchase_value", "credits"}
+PROPERTY_OPTIONAL = frozenset({"market_value", "surface_m2"})
+MAX_SURFACE = 10**6  # m²: a bound against a slip of the keyboard
+MAX_PROPERTY_CREDITS = 50
+
+
+def _property_data(v: Any) -> str | None:
+    """A property, always whole; an optional key is absent when unknown, never null. Checks that need no state."""
+    if err := _keys_error(v, PROPERTY_KEYS, PROPERTY_OPTIONAL):
+        return err
+    credits = v["credits"]
+    if (
+        not _label_ok(v["label"])
+        or not isinstance(v["currency"], str)
+        or not CURRENCY_RE.fullmatch(v["currency"])
+        or any(k in v and not _amount_ok(v[k]) for k in ("purchase_value", "market_value"))
+        or ("surface_m2" in v and not (_is_number(v["surface_m2"]) and 0 < v["surface_m2"] <= MAX_SURFACE))
+        or not isinstance(credits, list)
+        or len(credits) > MAX_PROPERTY_CREDITS
+        or not all(_sqlite_id(c) for c in credits)
+        or len(set(credits)) != len(credits)
+    ):
+        return "bad value"
+    return None
+
+
+def _amount_ok(v: Any) -> bool:
+    return _is_number(v) and 0 <= v <= MAX_AMOUNT
+
+
+def _property_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal | None:
+    """Each credit exists, is a credit, and is on no other property. The refusal names the credit. A `clear` is always
+    accepted: the credits of a deleted property are free."""
+    if e["op"] == "clear":
+        return None
+    got = db.execute(
+        "SELECT item, value FROM user_data WHERE kind = 'property' AND field = 'data' AND value IS NOT NULL"
+    ).fetchall()
+    holder = {c: json.loads(r["item"]) for r in got for c in json.loads(r["value"])["credits"]}
+    for credit in e["value"]["credits"]:
+        if not ITEM_EXISTS["account"](db, credit):
+            return {"reason": "unknown account", "credit": credit}
+        if not _is_credit(db, credit):
+            return {"reason": "not a credit", "credit": credit}
+        if holder.get(credit, e["item"]) != e["item"]:
+            return {"reason": "credit already on another property", "credit": credit, "property": holder[credit]}
+    return None
+
+
 def _sqlite_id(item: Any) -> bool:
     return isinstance(item, int) and not isinstance(item, bool) and item in SQLITE_INT
 
@@ -1363,6 +1419,7 @@ EDITABLE: dict[str, dict[str, Any]] = {
     "transaction": {"category": _transaction_category},
     "budget": {"data": _budget_data},
     "category_rule": {"data": _category_rule_data},
+    "property": {"data": _property_data},
 }
 # kind -> check of an otherwise valid edit against the host's state (None, or the refusal)
 STATE_CHECK: dict[str, Any] = {
@@ -1372,6 +1429,7 @@ STATE_CHECK: dict[str, Any] = {
     "transaction": _transaction_error,
     "budget": _budget_error,
     "category_rule": _category_rule_error,
+    "property": _property_error,
 }
 SQLITE_INT = range(-(2**63), 2**63)
 ITEM_EXISTS = {
@@ -1396,6 +1454,7 @@ ITEM_EXISTS = {
     # a budget is named by its category: a well-formed id here, the category itself checked on a set (STATE_CHECK)
     "budget": lambda db, item: _client_id(item),
     "category_rule": lambda db, item: _client_id(item),
+    "property": lambda db, item: _client_id(item),
 }
 
 
