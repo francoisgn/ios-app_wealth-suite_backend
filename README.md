@@ -100,9 +100,9 @@ data.
 | `GET /api/investments/{id}/unitvalues` | mTLS | unit values Powens held before this backend first saw the position: `id_investment`, `backfilled` (`false` until the one-time pull succeeded) and `unitvalues` (`vdate`, `unitvalue`, oldest first). An unknown id answers an empty list, a malformed one 404 |
 | `GET /api/balances/history?after=SEQ&limit=N` | mTLS | balance observations (one per change of balance, currency, type or disabled, never deleted), oldest first, `limit` 1 to 5000 (default 1000, else 400); returns `rows`, `next` (cursor), `more` and `latest` (highest seq: a cursor above it means a restored database, pull again from 0). The app computes days, totals and changes |
 | `GET /api/pockets` | mTLS | employee-savings pockets (`id`, `id_investment`, `id_account`, `label`, `quantity`, `value`, `condition`, `availability_date`) of the accounts in the totals ([Loans and pockets](#loans-and-pockets)) |
-| `POST /api/edits` | mTLS | the phone's edits, replayed from its offline queue: `{"edits": [{id, kind, item, field, op: set\|clear, value, made_at}]}`, at most 500 and 1 MiB; one result per edit (`applied`, `duplicate` on replay, `rejected` with a `reason`, also when an id comes back with other content), applied in order; a `set` pins the field (source `iphone`), `clear` unpins it; every change traced. Editable, each written whole so it is never incoherent: `account.assignment` `{owner, share}` (`me` 100, `partner` 0, `joint` strictly between), `account.loan_type` (the credit type the user sets, over Powens' `loan.type`: `mortgage`, `consumercredit`, `revolvingcredit` or `other`; only on a credit account, Powens type `loan`, `consumercredit` or `revolvingcredit`, else `not a credit`; `clear` gives Powens' type back; [Loans and pockets](#loans-and-pockets)), `rule.data` (an owner rule, below), `category.data`, `transaction.category` and `budget.data` ([Categories and budgets](#categories-and-budgets)), `category_rule.data` ([Category rules](#category-rules)) and `manual.data` (an asset or liability the banks do not see, item = a client id: `{type, label, currency, value, owner, share, as_of, mortgage?: {rate, monthly_payment, end_date}}` (`rate` = nominal yearly rate in percent, 3.5 = 3.5 %)); `as_of` and `made_at` may be up to one day ahead of UTC (a user east of UTC just after midnight) |
-| `GET /api/user-data?after=SEQ&limit=N` | mTLS | current values of the edited fields (assignments, credit types, manual items, owner rules, categories, transaction categories, budgets, category rules) and of the account assignments made by a rule (source `rule`), changed after the cursor; a cleared or deleted one comes back with a `null` value; same contract as `/api/balances/history` (the app's offline queue: [ios-app_wealth-suite#18](https://github.com/francoisgn/ios-app_wealth-suite/issues/18)) |
-| `GET /api/user-data/history?after=SEQ&limit=N` | mTLS | every change of every edited field (value, actor, `made_at`), oldest first: the phone builds value histories (manual items, the amount a budget had in a past month) from it; same cursor contract |
+| `POST /api/edits` | mTLS | the phone's edits, replayed from its offline queue: `{"edits": [{id, kind, item, field, op: set\|clear, value, made_at}]}`, at most 500 and 1 MiB; one result per edit (`applied`, `duplicate` on replay, `rejected` with a `reason`, also when an id comes back with other content), applied in order; a `set` pins the field (source `iphone`), `clear` unpins it; every change traced. Editable, each written whole so it is never incoherent: `account.assignment` `{owner, share}` (`me` 100, `partner` 0, `joint` strictly between), `account.loan_type` (the credit type the user sets, over Powens' `loan.type`: `mortgage`, `consumercredit`, `revolvingcredit` or `other`; only on a credit account, Powens type `loan`, `consumercredit` or `revolvingcredit`, else `not a credit`; `clear` gives Powens' type back; [Loans and pockets](#loans-and-pockets)), `rule.data` (an owner rule, below), `category.data`, `transaction.category` and `budget.data` ([Categories and budgets](#categories-and-budgets)), `category_rule.data` ([Category rules](#category-rules)), `property.data` ([Properties](#properties)) and `manual.data` (an asset or liability the banks do not see, item = a client id: `{type, label, currency, value, owner, share, as_of, mortgage?: {rate, monthly_payment, end_date}}` (`rate` = nominal yearly rate in percent, 3.5 = 3.5 %)); `as_of` and `made_at` may be up to one day ahead of UTC (a user east of UTC just after midnight) |
+| `GET /api/user-data?after=SEQ&limit=N` | mTLS | current values of the edited fields (assignments, credit types, manual items, owner rules, categories, transaction categories, budgets, category rules, properties) and of the account assignments made by a rule (source `rule`), changed after the cursor; a cleared or deleted one comes back with a `null` value; same contract as `/api/balances/history` (the app's offline queue: [ios-app_wealth-suite#18](https://github.com/francoisgn/ios-app_wealth-suite/issues/18)) |
+| `GET /api/user-data/history?after=SEQ&limit=N` | mTLS | every change of every edited field (value, actor, `made_at`), oldest first: the phone builds value histories (manual items, the market value of a property, the amount a budget had in a past month) from it; same cursor contract |
 | `POST /api/webview/{connect,reconnect,manage}` | mTLS | Powens webview URL with a single-use code (`reconnect` needs `?connection_id=`) |
 | `POST /api/sync` | mTLS | asks Powens to refresh every connection (data comes back by webhook); each connection then counts as syncing until its next `CONNECTION_SYNCED` ([Connections syncing](#connections-syncing)) |
 | `GET /healthz` | container only | liveness |
@@ -293,6 +293,39 @@ Only `true` sets a flag, `false` is refused: a rule cannot say "not a transfer" 
 an older move of the same rule applies as written (no `made_at` comparison). Swapping the positions of two rules takes
 three edits (move one to a free position, move the other onto its old one, move the first onto the other's old one),
 because the direct swap is refused with `position taken`.
+
+### Properties
+
+The backend stores the user's real-estate properties and the credits set against each, and serves them back by
+`GET /api/user-data`; every value ever entered is in `/api/user-data/history` with its `made_at`, which is where the
+phone reads the past market values. **It computes nothing**: no worth, no equity, no repayment progress, no price per
+m², and `/api/summary` ignores properties. A property is written whole through `POST /api/edits`, kind `property`,
+field `data`, item = a client id (1 to 64 of `A-Z a-z 0-9 _ -`):
+
+| Key | Value |
+|---|---|
+| `label` | 1 to 100 characters, at least one visible |
+| `currency` | three capital letters (`EUR`) |
+| `purchase_value` | the purchase price, 0 or more, without works, notary or agency fees |
+| `market_value` | optional: today's estimate, 0 or more |
+| `surface_m2` | optional: above 0, at most 1 000 000 |
+| `credits` | the ids of the credit accounts set against it, 0 to 50, no duplicate |
+
+An optional key that is unknown is absent: `null` is refused as `bad value`. `clear` deletes the property and frees its
+credits; a repaid credit that Powens has disabled can stay on its property.
+
+| Refused | Reason |
+|---|---|
+| a value outside the table above | `bad value` (`missing key`, `unknown key` for the shape) |
+| an item that is not a well-formed client id | `unknown item` |
+| a credit this backend does not hold, or that belongs to another Powens user | `unknown account`, with `credit` (its id) |
+| an account that is not a credit (Powens type not `loan`, `consumercredit` or `revolvingcredit`) | `not a credit`, with `credit` |
+| a credit already set against another property: a credit is on one property at most | `credit already on another property`, with `credit` and `property` (the id of the one that has it) |
+
+To move a credit, write the property that has it without it first, then the other one: both edits can be in the same
+batch. A mortgage or any other credit is accepted: which ones to offer is the phone's choice. When a connection is
+deleted, a property that names one of its credits stays as written; writing it again is refused as `unknown account`
+until that credit is dropped.
 
 ### Investments
 
