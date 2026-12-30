@@ -204,6 +204,8 @@ def test_api_round_trip(tmp_path):
     app = create_app(settings(tmp_path))
     client = TestClient(app)
     edits = {"edits": [prop("e1", value=MINIMAL)]}
-    assert client.post("/api/edits", json=edits, headers=MTLS).json() == {"results": [{"id": "e1", "status": "applied"}]}
+    assert client.post("/api/edits", json=edits, headers=MTLS).json() == {
+        "results": [{"id": "e1", "status": "applied"}]
+    }
     rows = client.get("/api/user-data", headers=MTLS).json()["rows"]
     assert [(r["kind"], r["item"], r["value"]) for r in rows] == [("property", "home", MINIMAL)]
