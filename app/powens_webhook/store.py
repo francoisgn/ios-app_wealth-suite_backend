@@ -1358,7 +1358,7 @@ def _category_rule_error(db: sqlite3.Connection, e: dict[str, Any]) -> Refusal |
 # never computed on (`realestate.*`, app repository docs/DECISIONS.md): worth, equity and price per m² are the phone's.
 
 PROPERTY_KEYS = {"label", "currency", "purchase_value", "credits"}
-PROPERTY_OPTIONAL = frozenset({"market_value", "surface_m2"})
+PROPERTY_OPTIONAL = frozenset({"market_value", "surface_m2", "share", "credits_share"})
 MAX_SURFACE = 10**6  # m²: a bound against a slip of the keyboard
 MAX_PROPERTY_CREDITS = 50
 
@@ -1374,6 +1374,7 @@ def _property_data(v: Any) -> str | None:
         or not CURRENCY_RE.fullmatch(v["currency"])
         or any(k in v and not _amount_ok(v[k]) for k in ("purchase_value", "market_value"))
         or ("surface_m2" in v and not (_is_number(v["surface_m2"]) and 0 < v["surface_m2"] <= MAX_SURFACE))
+        or any(k in v and not (_is_number(v[k]) and 1 <= v[k] <= 100) for k in ("share", "credits_share"))
         or not isinstance(credits, list)
         or len(credits) > MAX_PROPERTY_CREDITS
         or not all(_sqlite_id(c) for c in credits)

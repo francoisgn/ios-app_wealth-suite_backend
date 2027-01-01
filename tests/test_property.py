@@ -63,6 +63,10 @@ def rejected(eid, reason, **more):
         HOME | {"credits": [16]},
         HOME | {"purchase_value": 0, "market_value": 0},
         HOME | {"label": "x" * 100},
+        HOME | {"share": 60},
+        HOME | {"share": 60, "credits_share": 50},
+        HOME | {"share": 1, "credits_share": 100},
+        HOME | {"share": 33.33},
     ],
 )
 def test_a_property_is_served_whole(store, value):
@@ -73,6 +77,11 @@ def test_a_property_is_served_whole(store, value):
 @pytest.mark.parametrize(
     ("value", "reason"),
     [
+        *[
+            (HOME | {key: bad}, "bad value")
+            for key in ("share", "credits_share")
+            for bad in (0, 0.99, 100.01, -60, "60", True, None)
+        ],
         (without("label"), "missing key"),
         (without("currency"), "missing key"),
         (without("purchase_value"), "missing key"),

@@ -309,9 +309,11 @@ field `data`, item = a client id (1 to 64 of `A-Z a-z 0-9 _ -`):
 | `purchase_value` | the purchase price, 0 or more, without works, notary or agency fees |
 | `market_value` | optional: today's estimate, 0 or more |
 | `surface_m2` | optional: above 0, at most 1 000 000 |
+| `share` | optional: my own percentage of the property, 1 to 100, the co-owner holds the rest (as in `account.assignment`); absent = 100 |
+| `credits_share` | optional: my own percentage of its credits, 1 to 100; absent = the same as `share` |
 | `credits` | the ids of the credit accounts set against it, 0 to 50, no duplicate |
 
-An optional key that is unknown is absent: `null` is refused as `bad value`. `clear` deletes the property and frees its
+Values are those of the whole property: the phone applies the shares. An optional key that is unknown is absent: `null` is refused as `bad value`. `clear` deletes the property and frees its
 credits; a repaid credit that Powens has disabled can stay on its property.
 
 | Refused | Reason |
